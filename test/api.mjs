@@ -57,7 +57,7 @@ const rb = await b.wait(m => m.t === 'ready');
 ok(ra.me.display === 'Ann' && ra.cid, 'ready payload over websocket');
 
 const srv = await call(A.token, 'POST', '/servers', { name: 'Test place' });
-ok(srv.id && srv.channels.length === 2, 'create server with #general + voice');
+ok(srv.id && srv.channels.filter(c => c.kind !== 'category').length === 2, 'create server with #general + voice');
 const general = srv.channels.find(c => c.kind === 'text');
 const lounge = srv.channels.find(c => c.kind === 'voice');
 const inv = await call(A.token, 'POST', `/servers/${srv.id}/invites`);
@@ -131,7 +131,7 @@ const nc = await call(A.token, 'POST', `/servers/${srv.id}/channels`, { name: 'M
 ok(nc.name === 'memes-only', 'create channel (slugged)');
 ok((await call(B.token, 'POST', `/servers/${srv.id}/channels`, { name: 'x' })).status === 403, 'non-owner cannot create channel');
 await call(A.token, 'PATCH', `/channels/${nc.id}`, { topic: 'only memes' });
-const cev = await b.wait(m => m.t === 'channel' && m.channel.id === nc.id && m.channel.topic === 'only memes');
+const cev = await b.wait(m => (m.t === 'channel' && m.channel.id === nc.id && m.channel.topic === 'only memes') || (m.t === 'server' && m.server.channels.some(c => c.id === nc.id && c.topic === 'only memes')));
 ok(!!cev, 'channel update broadcast');
 
 // DMs

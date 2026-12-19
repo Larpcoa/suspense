@@ -224,14 +224,42 @@ export const demo = {
     const sid = at(now - 30 * H);
     this.sql.exec('INSERT INTO servers (id,name,icon,owner,created) VALUES (?,?,?,?,?)', sid, 'Night Shift', null, uid, now - 30 * H);
     for (const m of [uid, mila, theo, jun]) this.sql.exec('INSERT INTO members (sid,uid,joined) VALUES (?,?,?)', sid, m, now - 30 * H);
-    const chan = (kind, name, pos, topic = '') => { const id = at(now - 30 * H); this.sql.exec('INSERT INTO channels (id,sid,kind,name,topic,pos) VALUES (?,?,?,?,?,?)', id, sid, kind, name, topic, pos); return id; };
-    const general = chan('text', 'general', 0, 'chem final survival');
-    const announce = chan('text', 'announcements', 1, 'Important stuff only');
-    const help = chan('text', 'homework-help', 2, 'Ask anything. Show your work.');
-    const clips = chan('text', 'clips', 3);
-    chan('voice', 'Lounge', 100);
-    chan('voice', 'Study room', 101);
-
+    const DEF = 'view,createInvite,changeNick,send,sendThreads,createThreads,embed,attach,react,externalEmoji,readHistory,polls,voiceMsgs,commands,connect,speak,video,vad,soundboard,createEvents';
+    this.sql.exec("INSERT INTO roles (id,sid,name,pos,perms) VALUES (?,?,'@everyone',0,?)", sid, sid, DEF);
+    const role = (name, pos, color, color2, perms, hoist, who) => {
+      const id = at(now - 30 * H);
+      this.sql.exec('INSERT INTO roles (id,sid,name,color,color2,pos,perms,hoist,ment) VALUES (?,?,?,?,?,?,?,?,1)', id, sid, name, color, color2, pos, perms, hoist ? 1 : 0);
+      for (const u of who) this.sql.exec('INSERT INTO mroles (sid,uid,rid) VALUES (?,?,?)', sid, u, id);
+      return id;
+    };
+    role('mods', 3, '#34c06b', null, 'manageMessages,manageThreads,kick,timeout,manageNicks,mentionEveryone,manageEvents', true, [theo]);
+    role('night owls', 2, '#ff5a36', '#f59e0b', '', true, [mila, theo, uid]);
+    role('lab rats', 1, '#3b82f6', '#22d3ee', '', false, [jun]);
+    this.sql.exec("UPDATE servers SET descr=?, tag='NITE', tagcolor='#ff5a36', welcome=? WHERE id=?", 'chem final survival club. 4am quizzes, bad coffee, good notes.',
+      JSON.stringify({ descr: 'Where the 4am quiz happens.', items: [] }), sid);
+    const chan = (kind, name, pos, topic = '', cat = null) => { const id = at(now - 30 * H); this.sql.exec('INSERT INTO channels (id,sid,kind,name,topic,pos,cat) VALUES (?,?,?,?,?,?,?)', id, sid, kind, name, topic, pos, cat); return id; };
+    const catInfo = chan('category', 'Info', 0);
+    const announce = chan('news', 'announcements', 1, 'Important stuff only', catInfo);
+    const catStudy = chan('category', 'Study', 2);
+    const general = chan('text', 'general', 3, 'chem final survival', catStudy);
+    const help = chan('text', 'homework-help', 4, 'Ask anything. Show your work.', catStudy);
+    const forum = chan('forum', 'questions', 5, 'One question per post. Tag the chapter. Mark it solved when it is.', catStudy);
+    const clips = chan('text', 'clips', 6, '', catStudy);
+    const catVoice = chan('category', 'Voice', 7);
+    chan('voice', 'Lounge', 8, '', catVoice);
+    const studyRoom = chan('voice', 'Study room', 9, '', catVoice);
+    const tags = [{ id: 'kin', name: 'kinetics', emoji: '⏱️' }, { id: 'gas', name: 'gases', emoji: '🎈' }, { id: 'eq', name: 'equilibrium', emoji: '⚖️' }, { id: 'ok', name: 'solved', emoji: '✅', mod: false }];
+    this.sql.exec('UPDATE channels SET tags=? WHERE id=?', JSON.stringify(tags), forum);
+    this.sql.exec('UPDATE servers SET welcome=? WHERE id=?', JSON.stringify({ descr: 'Where the 4am quiz happens.', items: [
+      { ch: general, text: 'Say hi and complain about chem', emoji: '👋' }, { ch: forum, text: 'Stuck on something? Post it', emoji: '❓' }, { ch: announce, text: 'Test dates and room numbers', emoji: '📣' }] }), sid);
+    // events
+    const ev = (name, descr, start, end, ch, loc, who) => {
+      const id = at(now - 5 * H);
+      this.sql.exec('INSERT INTO events (id,sid,ch,name,descr,loc,start,end,creator) VALUES (?,?,?,?,?,?,?,?,?)', id, sid, ch, name, descr, loc, start, end, theo);
+      for (const u of who) this.sql.exec('INSERT INTO rsvp (eid,uid) VALUES (?,?)', id, u);
+    };
+    ev('4am quiz', 'Everyone brings 10 questions from their chapter. Loser buys breakfast.', now + 2 * H, now + 3 * H, studyRoom, null, [theo, mila, jun]);
+    ev('Chem final', 'Bring a calculator that isn\'t your phone.', now + 9 * H, now + 11 * H, null, 'Room 204', [theo, mila, jun, uid]);
     const say = (ch, who, t, body, extra = {}) => {
       const id = at(t);
       this.sql.exec('INSERT INTO messages (id,ch,author,body,reply,att,edited,kind,flags,embeds,poll,fwd,thread,pinned) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
@@ -298,6 +326,23 @@ export const demo = {
     toUnfurl.push(say(help, jun, th2 += 2 * M, 'found the page for it https://en.wikipedia.org/wiki/Arrhenius_equation'));
     say(help, mila, th2 += 4 * M, '> rate roughly doubles every 10 °C\nthat\'s the rule of thumb they always put on the test');
     say(help, uid === mila ? theo : mila, th2 += M, '- **zero order**: [A] vs t is linear\n- **first order**: ln[A] vs t is linear\n- **second order**: 1/[A] vs t is linear');
+
+    // forum posts
+    const post = (title, who, t0, body, ptags, replies) => {
+      const tid = at(t0);
+      this.sql.exec("INSERT INTO channels (id,sid,kind,name,parent,owner,pos,ptags) VALUES (?,?,'thread',?,?,?,0,?)", tid, sid, title, forum, who, JSON.stringify(ptags));
+      let tt0 = t0;
+      const first = say(tid, who, tt0, body);
+      for (const [rw, rb] of replies) say(tid, rw, tt0 += 4 * M, rb);
+      this.sql.exec('UPDATE channels SET last=(SELECT MAX(id) FROM messages WHERE ch=?) WHERE id=?', tid, tid);
+      return first;
+    };
+    react(post('why does a catalyst not change K?', jun, now - 4 * H, 'it speeds up the reaction but the equilibrium constant stays the same?? how', ['eq', 'ok'],
+      [[mila, 'it lowers the barrier for the forward AND reverse reaction by the same amount, so both rates speed up equally'], [theo, 'yeah, same end point, you just get there faster'], [jun, 'ohhh ok that makes sense. marking solved']]), '✅', [mila]);
+    post('half-life of a second order reaction?', mila, now - 90 * M, 'is it 1/(k[A]0)? it depends on concentration right', ['kin'],
+      [[theo, 'yep. first order is the only one where it doesn\'t depend on [A]0']]);
+    post('ideal gas law with units that aren\'t evil', theo, now - 26 * H, 'R = 0.08206 L·atm/(mol·K) if you keep everything in atm and liters. 8.314 is for joules', ['gas'], []);
+    this.sql.exec('UPDATE channels SET last=(SELECT MAX(last) FROM channels WHERE parent=?) WHERE id=?', forum, forum);
 
     // forward + silent + ping back in #general
     const fwdSrc = this.one('SELECT * FROM messages WHERE id=?', code);

@@ -465,9 +465,9 @@ export const features = {
 
   postMessage(me, chId, b, opts = {}) {
     const ch = this.channel(chId);
-    if (!this.canSee(ch, me.id) || ch.kind === 'voice') missing('Channel not found');
+    if (!ch || (!opts.system && !this.canSee(ch, me.id)) || ch.kind === 'voice') missing('Channel not found');
     if (!opts.internal) this.throttle(me.id, 'msg', 8, 5000);
-    this.checkCanPost(me, ch);
+    if (!opts.system) this.checkCanPost(me, ch);
     let body = typeof b.body === 'string' ? b.body.replace(/\s+$/, '').replace(/^\n+/, '') : '';
     let flags = 0;
     if (/^@silent(\s|$)/.test(body)) { flags |= F_SILENT; body = body.replace(/^@silent\s*/, ''); }
@@ -873,13 +873,15 @@ export const features = {
   armAlarm() {
     const a = this.one('SELECT MIN(at) AS t FROM scheduled');
     const b = this.one('SELECT MIN(remind) AS t FROM saved WHERE remind IS NOT NULL AND fired=0');
-    const ts = [a && a.t, b && b.t].filter(x => x != null);
+    const e = this.one('SELECT MIN(start) AS t FROM events WHERE notified=0');
+    const ts = [a && a.t, b && b.t, e && e.t].filter(x => x != null);
     if (!ts.length) return;
     this.ctx.storage.setAlarm(Math.max(Math.min(...ts), Date.now() + 500));
   },
 
   async alarm() {
     const now = Date.now();
+    if (this.fireEvents) this.fireEvents();
     for (const s of this.all('SELECT * FROM scheduled WHERE at<=?', now)) {
       this.sql.exec('DELETE FROM scheduled WHERE id=?', s.id);
       this.send([s.uid], { t: 'scheduled.gone', id: s.id });

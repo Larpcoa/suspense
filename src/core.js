@@ -10,6 +10,7 @@ const COLORS = ['#c2410c', '#0f766e', '#4d7c0f', '#1d4ed8', '#9333ea', '#be123c'
 
 import { newId, code, token, hex, hashPw, safeEq, HttpError, bad, forbid, missing, json, str, idAt, timeOf } from './util.js';
 import { demo } from './demo.js';
+import { servers, migrateServers } from './servers.js';
 import { features } from './features.js';
 export { newId };
 
@@ -53,6 +54,7 @@ export class Core {
     addCol('users', 'semoji TEXT');
     addCol('users', 'suntil INTEGER');
     addCol('users', 'demo INTEGER NOT NULL DEFAULT 0');
+    migrateServers(this.sql, addCol);
     addCol('messages', 'flags INTEGER NOT NULL DEFAULT 0');
     addCol('messages', 'embeds TEXT');
     addCol('messages', 'poll TEXT');
@@ -200,7 +202,7 @@ export class Core {
       case 'PATCH /servers/:': return this.updateServer(me, p[1], await this.body(req));
       case 'DELETE /servers/:': return this.deleteServer(me, p[1]);
       case 'POST /servers/:/leave': return this.leaveServer(me, p[1]);
-      case 'POST /servers/:/invites': return this.createInvite(me, p[1]);
+      case 'POST /servers/:/invites': return this.createInvite(me, p[1], await req.json().catch(() => ({})));
       case 'POST /servers/:/channels': return this.createChannel(me, p[1], await this.body(req));
       case 'POST /servers/:/emojis': return this.createEmoji(me, p[1], await this.body(req));
       case 'POST /servers/:/kick': return this.kick(me, p[1], await this.body(req));
@@ -224,6 +226,8 @@ export class Core {
     }
     const fr = await this.routeFeature(route, me, p, req, url);
     if (fr) return fr;
+    const sr = await this.routeServer(route, me, p, req, url);
+    if (sr) return sr;
     missing('Unknown endpoint');
   }
 
@@ -401,6 +405,7 @@ export class Core {
   }
 
   wipeChannel(ch) {
+    this.sql.exec('DELETE FROM follows WHERE src=? OR dst=?', ch, ch);
     for (const t of this.all('SELECT id FROM channels WHERE parent=?', ch)) this.wipeChannel(t.id);
     this.kickVoice(ch);
     this.sql.exec('DELETE FROM votes WHERE mid IN (SELECT id FROM messages WHERE ch=?)', ch);
@@ -618,6 +623,7 @@ export class Core {
   joinVoice(ws, a, m) {
     const ch = this.channel(m.ch);
     if (!this.canSee(ch, a.uid) || (ch.kind !== 'voice' && ch.kind !== 'dm')) return ws.send(JSON.stringify({ t: 'error', error: 'Can\'t join that call' }));
+    if (ch.sid && !this.can(a.uid, ch, 'connect')) return ws.send(JSON.stringify({ t: 'error', error: 'You don\'t have permission to join this channel' }));
     const inRoom = this.voiceStates().filter(v => v.ch === ch.id);
     if (inRoom.length >= MAX_VOICE) return ws.send(JSON.stringify({ t: 'error', error: 'That call is full' }));
     // one call per user at a time: boot their other sockets out of calls
@@ -664,4 +670,4 @@ export class Core {
   }
 }
 
-Object.assign(Core.prototype, features, demo);
+Object.assign(Core.prototype, features, demo, servers);
