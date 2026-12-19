@@ -340,7 +340,7 @@ export const features = {
     const reads = {};
     for (const r of this.all('SELECT ch, last FROM reads WHERE uid=?', uid)) reads[r.ch] = r.last;
     const visible = new Set([...servers.flatMap(s => s.channels.map(c => c.id)), ...dms.map(d => d.id)]);
-    const voice = this.voiceStates().filter(v => visible.has(v.ch));
+    const voice = this.voiceStates(visible).filter(v => visible.has(v.ch));
     const online = [...uids].filter(id => id === uid || this.visibleOnline(id));
     const dmUnread = {};
     for (const d of dms) {
@@ -354,7 +354,7 @@ export const features = {
       const rtags = (this.ridsOf ? this.ridsOf(s.id, uid) : []).filter(r => r !== s.id).map(r => `%<@&${r}>%`);
       const rq = rtags.map(() => ' OR body LIKE ?').join('');
       for (const c of s.channels) {
-      if (c.kind === 'voice' || c.kind === 'category' || !c.last || (reads[c.id] && reads[c.id] >= c.last)) continue;
+      if (c.kind === 'voice' || c.kind === 'stage' || c.kind === 'category' || !c.last || (reads[c.id] && reads[c.id] >= c.last)) continue;
       const n = this.one(`SELECT COUNT(*) AS n FROM messages WHERE ch=? AND id>? AND author<>? AND (body LIKE ?${rq} OR (flags & ${F_EVERYONE})<>0)`, c.id, reads[c.id] || '', uid, tag, ...rtags).n;
       if (n) mentions[c.id] = n;
       }
@@ -432,7 +432,7 @@ export const features = {
   history(me, chId, url) {
     const ch = this.channel(chId);
     if (!this.canSee(ch, me.id)) missing('Channel not found');
-    if (ch.kind === 'voice') return json({ messages: [], users: {} });
+    if (ch.kind === 'voice' || ch.kind === 'stage') return json({ messages: [], users: {} });
     const sp = url.searchParams;
     const limit = Math.min(100, parseInt(sp.get('limit')) || 50);
     let rows, more = false, newer = false;
@@ -469,7 +469,7 @@ export const features = {
 
   postMessage(me, chId, b, opts = {}) {
     const ch = this.channel(chId);
-    if (!ch || (!opts.system && !this.canSee(ch, me.id)) || ch.kind === 'voice') missing('Channel not found');
+    if (!ch || (!opts.system && !this.canSee(ch, me.id)) || ch.kind === 'voice' || ch.kind === 'stage') missing('Channel not found');
     if (!opts.internal) this.throttle(me.id, 'msg', 8, 5000);
     if (!opts.system) this.checkCanPost(me, ch);
     let body = typeof b.body === 'string' ? b.body.replace(/\s+$/, '').replace(/^\n+/, '') : '';
@@ -743,7 +743,7 @@ export const features = {
   myChannels(uid, sid) {
     if (sid) {
       if (!this.isMember(sid, uid)) missing('Server not found');
-      return this.all("SELECT id FROM channels WHERE sid=? AND kind<>'voice'", sid).map(r => r.id);
+      return this.all("SELECT id FROM channels WHERE sid=? AND kind NOT IN ('voice','stage')", sid).map(r => r.id);
     }
     return this.all('SELECT ch AS id FROM dm_members WHERE uid=? AND accepted>=0', uid).map(r => r.id);
   },
@@ -777,7 +777,7 @@ export const features = {
   },
 
   mentionsInbox(me, url) {
-    const chans = [...this.all("SELECT c.id FROM channels c JOIN members m ON m.sid=c.sid WHERE m.uid=? AND c.kind<>'voice'", me.id).map(r => r.id), ...this.myChannels(me.id)];
+    const chans = [...this.all("SELECT c.id FROM channels c JOIN members m ON m.sid=c.sid WHERE m.uid=? AND c.kind NOT IN ('voice','stage')", me.id).map(r => r.id), ...this.myChannels(me.id)];
     if (!chans.length) return json({ messages: [], users: {} });
     const before = url.searchParams.get('before') || 'zzzzzzzzzzzz';
     const rtags = this.one("SELECT name FROM sqlite_master WHERE name='mroles'") ? this.all('SELECT rid FROM mroles WHERE uid=?', me.id).map(r => `%<@&${r.rid}>%`) : [];
@@ -851,7 +851,7 @@ export const features = {
   // ---------- scheduled messages ----------
   schedule(me, chId, b) {
     const ch = this.channel(chId);
-    if (!this.canSee(ch, me.id) || ch.kind === 'voice') missing('Channel not found');
+    if (!this.canSee(ch, me.id) || ch.kind === 'voice' || ch.kind === 'stage') missing('Channel not found');
     const at = +b.at;
     if (!(at > Date.now() + 20000 && at < Date.now() + 30 * 864e5)) bad('Pick a time between a minute and 30 days from now');
     const body = str(b.body, 4000, 'Message');

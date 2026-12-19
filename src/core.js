@@ -11,6 +11,7 @@ const COLORS = ['#c2410c', '#0f766e', '#4d7c0f', '#1d4ed8', '#9333ea', '#be123c'
 import { newId, code, token, hex, hashPw, safeEq, HttpError, bad, forbid, missing, json, str, idAt, timeOf } from './util.js';
 import { demo } from './demo.js';
 import { servers, migrateServers } from './servers.js';
+import { voice, migrateVoice } from './voice.js';
 import { features } from './features.js';
 export { newId };
 
@@ -55,6 +56,7 @@ export class Core {
     addCol('users', 'suntil INTEGER');
     addCol('users', 'demo INTEGER NOT NULL DEFAULT 0');
     migrateServers(this.sql, addCol);
+    migrateVoice(this.sql, addCol);
     addCol('messages', 'flags INTEGER NOT NULL DEFAULT 0');
     addCol('messages', 'embeds TEXT');
     addCol('messages', 'poll TEXT');
@@ -481,7 +483,7 @@ export class Core {
       const visible = new Set(s.channels.map(c => c.id));
       const general = s.channels.find(c => c.kind === 'text');
       if (general) this.systemMessage(general.id, me.id, 'join');
-      this.send([me.id], { t: 'server', server: s, users, voice: this.voiceStates().filter(v => visible.has(v.ch)), online: aud.filter(u => this.online(u)) });
+      this.send([me.id], { t: 'server', server: s, users, voice: this.voiceStates(visible).filter(v => visible.has(v.ch)), online: aud.filter(u => this.online(u)) });
       return json(s);
     }
     return json(this.serverPayload(this.server(sid), me.id));
@@ -591,13 +593,6 @@ export class Core {
         }
         case 'voice.join': this.joinVoice(ws, a, m); break;
         case 'voice.leave': this.leaveVoice(ws, a); break;
-        case 'voice.state': {
-          if (!a.voice) return;
-          for (const k of ['muted', 'deaf', 'video', 'screen']) if (typeof m[k] === 'boolean') a.voice[k] = m[k];
-          ws.serializeAttachment(a);
-          this.send(this.audience(this.channel(a.voice.ch)), { t: 'voice', ch: a.voice.ch, cid: a.cid, uid: a.uid, state: a.voice });
-          break;
-        }
         case 'rtc': {
           if (!a.voice || typeof m.to !== 'string') return;
           // only relay between peers in the same voice channel
@@ -614,6 +609,7 @@ export class Core {
           this.send([a.uid], { t: 'ring.stop', ch: ch.id });
           break;
         }
+        default: if (this.wsExtra) this.wsExtra(ws, a, m);
       }
     } catch (e) {
       ws.send(JSON.stringify({ t: 'error', error: e.message }));
@@ -670,4 +666,4 @@ export class Core {
   }
 }
 
-Object.assign(Core.prototype, features, demo, servers);
+Object.assign(Core.prototype, features, demo, servers, voice);

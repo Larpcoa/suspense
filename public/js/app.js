@@ -1,12 +1,13 @@
 // App shell: rail, sidebar, main pane, members, call stage, routing.
 import { h, icon, clear, logo, toast, initials, debounce, copyText, relTime } from './util.js';
 import { api, fileUrl } from './api.js';
-import { S, on, emit, user, displayName, isUnread, dmOther, voiceOf, dmTitle, isRequest, isIgnored, notifyLevel, isMuted, mentionsMe, pref, F_SILENT, putDm, can, permsOf, rolesOf, nameStyle } from './state.js';
+import { S, on, emit, user, displayName, isUnread, dmOther, voiceOf, dmTitle, isRequest, isIgnored, notifyLevel, isMuted, mentionsMe, pref, F_SILENT, putDm, can, permsOf, rolesOf, nameStyle, isVoiceKind } from './state.js';
 import * as SV from './srv.js';
 import { channelPerms as _cp } from './perms.js';
 import { chatView, setChatSocket } from './chat.js';
 import { avatar, serverIcon, menu, popover, closePop, profileCard, setProfileActions, confirmModal, formModal } from './ui.js';
-import { call, join, leave, toggleMute, toggleDeaf, toggleCam, toggleScreen, participants, isSpeaking, remoteTrack, ringtone, chime, userVolume, setUserVolume, initVoice } from './voice.js';
+import { call, join, leave, toggleMute, toggleDeaf, toggleCam, toggleScreen, participants, isSpeaking, remoteTrack, ringtone, chime, userVolume, setUserVolume, initVoice, pttMode, pttKey, keyLabel } from './voice.js';
+import { renderStage, updateSpeaking, voiceUserMenu, stageGone } from './call.js';
 import * as M from './modals.js';
 import { plain } from './markdown.js';
 import { pinsPanel, inboxPanel, savedPanel, searchBox, jumpTo } from './panels.js';
@@ -16,7 +17,6 @@ import { emojiGlyph } from './pickers.js';
 let sock;
 let els = {};
 let view = null;      // current chat view (or friends/requests view)
-let stageCleanup = null;
 let membersOpen = localStorage.getItem('suspense.members') !== '0';
 const devMode = () => localStorage.getItem('suspense.dev') === '1';
 
@@ -101,6 +101,8 @@ export function startApp(socket) {
   on('voice', () => { renderSideLists(); renderStageMaybe(); });
   on('call', () => { renderRail(); renderSideLists(); renderCallPanel(); renderMe(); renderStageMaybe(); });
   on('speaking', () => updateSpeaking());
+  on('ptt', () => { updateSpeaking(); const ph = document.querySelector('.ptt-hint'); if (ph) ph.classList.toggle('down', call.pttDown); });
+  on('act', () => renderStageMaybe());
   on('channel', (id) => { if (id === S.route.ch) renderHead(); });
   on('dm', (id) => { if (id === S.route.ch) { renderHead(); renderMembers(); } });
   on('prefs', () => { renderSideLists(); renderRail(); renderHead(); });
@@ -173,14 +175,14 @@ function markCurrentRead() {
 }
 
 function markServerRead(s) {
-  for (const c of s.channels) if (c.kind !== 'voice' && isUnread(c.id)) api('POST', `/channels/${c.id}/read`, { id: c.last }).catch(() => {});
+  for (const c of s.channels) if (!isVoiceKind(c.kind) && isUnread(c.id)) api('POST', `/channels/${c.id}/read`, { id: c.last }).catch(() => {});
 }
 
 // Alt+Up/Down walks channels; with Shift it only stops at unread ones.
 function stepChannel(dir, unreadOnly) {
   const r = S.route;
   let list;
-  if (r.view === 'server') list = S.servers.get(r.sid).channels.filter(c => c.kind !== 'voice').map(c => ({ path: `/s/${r.sid}/${c.id}`, id: c.id }));
+  if (r.view === 'server') list = S.servers.get(r.sid).channels.filter(c => !isVoiceKind(c.kind)).map(c => ({ path: `/s/${r.sid}/${c.id}`, id: c.id }));
   else list = sortedDms().map(d => ({ path: '/dm/' + d.id, id: d.id }));
   const i = list.findIndex(x => x.id === r.ch);
   for (let k = 1; k <= list.length; k++) {
@@ -200,7 +202,7 @@ export async function openDm(uid, startCall) {
 
 const sortedDms = () => [...S.dms.values()].filter(d => !isRequest(d) && !isIgnored(d)).sort((a, b) => (b.last || b.id).localeCompare(a.last || a.id));
 const serverMentions = (s) => isMuted(s.id) ? 0 : s.channels.reduce((n, c) => n + (isMuted(c.id) ? 0 : (S.mentions[c.id] || 0)), 0);
-const chanUnread = (c) => c.kind !== 'voice' && !isMuted(c.id) && !isMuted(c.sid) && notifyLevel(c.id) !== 'none' && isUnread(c.id);
+const chanUnread = (c) => !isVoiceKind(c.kind) && !isMuted(c.id) && !isMuted(c.sid) && notifyLevel(c.id) !== 'none' && isUnread(c.id);
 
 // ---------- rail ----------
 // The rail order is a synced pref: server ids and folders { f, n, c, s: [ids] }.
@@ -396,9 +398,9 @@ function channelMenu(anchor, s, c, place = 'right-start') {
   const manage = c.kind === 'thread' ? (c.owner === S.me.id || can(s.id, 'manageThreads', c.id)) : can(s.id, 'manageChannels', c.id);
   const isCat = c.kind === 'category';
   menu(anchor, [
-    !isCat && c.kind !== 'voice' ? { label: 'Mark as read', icon: 'check', run: () => api('POST', `/channels/${c.id}/read`, { id: c.last }) } : null,
+    !isCat && !isVoiceKind(c.kind) ? { label: 'Mark as read', icon: 'check', run: () => api('POST', `/channels/${c.id}/read`, { id: c.last }) } : null,
     isCat ? { label: 'Mark as read', icon: 'check', run: () => s.channels.filter(x => x.cat === c.id && isUnread(x.id)).forEach(x => api('POST', `/channels/${x.id}/read`, { id: x.last }).catch(() => {})) } : null,
-    !isCat && c.kind !== 'voice' ? { label: 'Notification settings', icon: 'bell', run: () => notifyMenu(anchor, c.id, c.kind === 'thread' ? 'thread' : 'channel', place) } : null,
+    !isCat && !isVoiceKind(c.kind) ? { label: 'Notification settings', icon: 'bell', run: () => notifyMenu(anchor, c.id, c.kind === 'thread' ? 'thread' : 'channel', place) } : null,
     isCat ? { label: collapsed(c.id) ? 'Expand' : 'Collapse', icon: 'down', run: () => toggleCat(c.id) } : null,
     !isCat ? { label: 'Copy link', icon: 'link', run: () => copyText(`${location.origin}/s/${s.id}/${c.id}`) } : null,
     c.kind === 'news' ? { label: 'Follow', icon: 'megaphone', run: () => SV.followModal(c) } : null,
@@ -499,7 +501,7 @@ function renderSideLists() {
     const s = S.servers.get(r.sid);
     if (!s) return;
     sig = JSON.stringify([s.id, [...permsOf(s.id)].length, !!s.rules, (s.welcome || {}).items, (s.events || []).map(e => [e.id, e.live]), s.channels.map(c => [c.id, c.name, c.kind, c.parent, c.cat, c.ow, c.nsfw, c.archived, S.mentions[c.id] || 0, isMuted(c.id)]),
-      s.channels.filter(c => c.kind === 'voice').map(c => participants(c.id).map(p => [p.cid, displayName(p.uid), user(p.uid).avatar, p.muted, p.deaf, p.video, p.screen]))]);
+      s.channels.filter(c => isVoiceKind(c.kind)).map(c => [c.vstatus, participants(c.id).map(p => [p.cid, displayName(p.uid), user(p.uid).avatar, p.muted, p.deaf, p.video, p.screen, p.smute, p.sdeaf, p.suppress, p.hand, p.dev])])]);
   } else {
     const dms = sortedDms();
     const reqs = [...S.dms.values()].filter(isRequest).length;
@@ -601,7 +603,7 @@ function channelRow(s, c, manage, animate) {
   const tools = h('span.tools', null, h('span', { title: 'Channel options', onclick: (e) => { e.stopPropagation(); channelMenu(e.currentTarget, s, c); } }, icon(manage ? 'gear' : 'bell', 'sm')));
   const priv = (c.ow || (c.cat && (S.channels.get(c.cat) || {}).ow) || []).some(o => o.t === 'role' && o.id === s.id && (o.deny || '').split(',').includes('view'));
   const drag = manage ? { draggable: true } : {};
-  if (c.kind !== 'voice') {
+  if (!isVoiceKind(c.kind)) {
     const m = isMuted(c.id) ? 0 : S.mentions[c.id];
     rows.push(h('button.chan' + (isMuted(c.id) ? '.muted' : ''), { ...drag, dataset: { ch: c.id, drag: c.id }, onclick: () => navigate(`/s/${s.id}/${c.id}`), oncontextmenu: (e) => { e.preventDefault(); channelMenu(e.currentTarget, s, c); } },
       h('span.ci', null, icon(SV.KIND_ICON[c.kind] || 'hash'), priv ? icon('lock', 'lockb') : null), h('span.name', null, c.name),
@@ -613,7 +615,7 @@ function channelRow(s, c, manage, animate) {
       dataset: { ch: c.id, drag: c.id },
       onclick: () => { if (!can(s.id, 'connect', c.id)) return toast('You can\'t join that channel', true); navigate(`/s/${s.id}/${c.id}`); if (call.ch !== c.id) join(c.id); },
       oncontextmenu: (e) => { e.preventDefault(); channelMenu(e.currentTarget, s, c); },
-    }, h('span.ci', null, icon('voice'), priv ? icon('lock', 'lockb') : null), h('span.name', null, c.name), manage ? tools : null));
+    }, h('span.ci', null, icon(c.kind === 'stage' ? 'stage' : 'voice'), priv ? icon('lock', 'lockb') : null), h('span.name', null, c.name, c.vstatus ? h('small.vst', null, c.vstatus) : null), manage ? tools : null));
     if (ps.length) {
       const list = h('div.voice-users');
       for (const p of ps) {
@@ -621,11 +623,18 @@ function channelRow(s, c, manage, animate) {
         const av = avatar(p.uid, 24);
         av.dataset.cid = p.cid;
         if (isSpeaking(p.cid)) av.classList.add('speaking');
-        list.append(h('div.voice-user' + (animate && !seenVoice.has(p.cid) ? '.enter' : ''), { onclick: (e) => profileCard(e.currentTarget, p.uid) }, av, h('span.name', null, displayName(p.uid, s.id)),
+        list.append(h('div.voice-user' + (animate && !seenVoice.has(p.cid) ? '.enter' : '') + (c.kind === 'stage' && p.suppress ? '.v-aud' : ''), {
+          onclick: (e) => voiceUserMenu(e.currentTarget, c, { ...p, ch: c.id }),
+          oncontextmenu: (e) => { e.preventDefault(); voiceUserMenu(e.currentTarget, c, { ...p, ch: c.id }); },
+          onmouseenter: (e) => p.screen && call.ch === c.id && p.cid !== S.cid ? streamPeek(e.currentTarget, p) : null,
+          onmouseleave: () => peekOff(),
+        }, av, h('span.name', null, displayName(p.uid, s.id)),
           h('span.flags', null,
+            p.hand ? icon('hand', 'handf') : null,
             p.screen ? h('span.live', null, 'LIVE') : null,
             p.video ? icon('video') : null,
-            p.deaf ? icon('headOff') : p.muted ? icon('micOff') : null)));
+            p.dev === 'mobile' ? icon('mobile') : null,
+            p.sdeaf ? icon('headOff', 'forced') : p.deaf ? icon('headOff') : p.smute ? icon('micOff', 'forced') : (p.muted && !(c.kind === 'stage' && p.suppress)) ? icon('micOff') : null)));
       }
       rows.push(list);
     }
@@ -650,12 +659,13 @@ function renderCallPanel() {
   const panel = h('div.call-panel', null,
     h('div.top', null,
       h('div.state', null,
-        h('b' + (waiting && !alone ? '.wait' : ''), null, call.joining ? 'Connecting…' : waiting && !alone ? 'Connecting…' : c.kind === 'dm' && alone ? 'Ringing…' : 'Voice connected'),
+        h('b' + (waiting && !alone ? '.wait' : ''), null, call.joining ? 'Connecting…' : waiting && !alone ? 'Connecting…' : c.kind === 'dm' && alone ? 'Ringing…' : c.kind === 'stage' ? 'Stage connected' : 'Voice connected'),
         h('span', { onclick: () => navigate(c.kind === 'dm' ? '/dm/' + c.id : `/s/${c.sid}/${c.id}`) }, where)),
       h('button.icon-btn.danger', { title: 'Disconnect', onclick: () => leave() }, icon('hang'))),
     h('div.row', null,
       h('button.mini-btn' + (call.cam ? '.on' : ''), { onclick: () => toggleCam() }, icon(call.cam ? 'video' : 'videoOff', 'sm'), 'Video'),
-      h('button.mini-btn' + (call.screen ? '.on' : ''), { onclick: () => toggleScreen() }, icon('screen', 'sm'), call.screen ? 'Stop' : 'Screen')));
+      h('button.mini-btn' + (call.screen ? '.on' : ''), { onclick: () => toggleScreen() }, icon('screen', 'sm'), call.screen ? 'Stop' : 'Screen')),
+    pttMode() ? h('div.ptt-hint' + (call.pttDown ? '.down' : ''), null, icon('mic', 'sm'), 'Hold ', h('kbd', null, keyLabel(pttKey())), ' to talk') : null);
   if (callPanelFor !== call.ch) panel.classList.add('enter');
   callPanelFor = call.ch;
   box.append(panel);
@@ -683,9 +693,10 @@ function renderMe() {
 // ---------- main ----------
 function renderMain() {
   if (view) { view.destroy(); view = null; }
-  if (stageCleanup) { stageCleanup(); stageCleanup = null; }
   const main = els.main;
   clear(main);
+  stageGone();
+  peekOff();
   els.stageWrap = null;
   const r = S.route;
   els.head = h('header.main-head');
@@ -721,8 +732,8 @@ function renderMain() {
   if (r.view === 'server') gateCheck();
   els.stageWrap = h('div', { style: { display: 'contents' } });
   main.append(els.stageWrap);
-  if (c.kind === 'voice') { renderStage(); return; }
-  if (c.kind === 'dm') renderStage();
+  if (isVoiceKind(c.kind)) { renderStage(els.stageWrap, c); return; }
+  if (c.kind === 'dm') renderStage(els.stageWrap, c);
   const focus = pendingFocus;
   pendingFocus = null;
   view = chatView(c.id, { focus });
@@ -796,7 +807,7 @@ function renderHead() {
   if (c.slow) extra.push(h('span.slow-chip', { title: `Slowmode: one message every ${c.slow}s` }, icon('clock', 'sm'), c.slow >= 60 ? Math.round(c.slow / 60) + 'm' : c.slow + 's'));
   head.append(h('div.title', null, icon(SV.KIND_ICON[c.kind] || 'hash'), h('span', null, c.name), c.nsfw ? h('span.nsfw-tag', null, '18+') : null),
     c.topic && c.kind !== 'forum' && c.kind !== 'media' ? h('div.topic', { title: c.topic }, c.topic) : h('div.spacer'),
-    c.kind === 'voice' ? h('div.acts') : headTools({ pins: c.kind === 'forum' || c.kind === 'media' ? null : c.id, notify: c.id, notifyKind: 'channel', members: c.kind !== 'forum' && c.kind !== 'media', sid: c.sid, search: c.kind === 'forum' || c.kind === 'media' ? false : undefined }, extra));
+    isVoiceKind(c.kind) ? h('div.acts') : headTools({ pins: c.kind === 'forum' || c.kind === 'media' ? null : c.id, notify: c.id, notifyKind: 'channel', members: c.kind !== 'forum' && c.kind !== 'media', sid: c.sid, search: c.kind === 'forum' || c.kind === 'media' ? false : undefined }, extra));
 }
 
 // ---------- members ----------
@@ -874,109 +885,30 @@ function welcome(s) {
   setTimeout(() => SV.welcomeModal(s, navigate), 300);
 }
 
-// ---------- call stage ----------
-const videoEls = new Map(); // track id -> <video>
-function videoFor(track, mirror) {
-  let v = videoEls.get(track.id);
-  if (!v) {
-    v = h('video', { autoplay: true, playsInline: true, muted: true });
-    v.srcObject = new MediaStream([track]);
-    videoEls.set(track.id, v);
-    track.addEventListener('ended', () => videoEls.delete(track.id));
-  }
-  return v;
+// live stream preview when hovering someone who's sharing in your call
+let peekEl = null, peekT = null;
+function streamPeek(anchor, p) {
+  clearTimeout(peekT);
+  peekT = setTimeout(() => {
+    const tr = remoteTrack(p.cid, 'screen');
+    if (!tr || !anchor.isConnected) return;
+    peekOff();
+    const v = h('video', { autoplay: true, muted: true, playsInline: true });
+    v.srcObject = new MediaStream([tr]);
+    const r = anchor.getBoundingClientRect();
+    peekEl = h('div.peek', { style: { left: r.right + 10 + 'px', top: Math.max(8, r.top - 40) + 'px' } }, v, h('span', null, h('span.live', null, 'LIVE'), displayName(p.uid)));
+    document.body.append(peekEl);
+    v.play().catch(() => {});
+  }, 350);
 }
+function peekOff() { clearTimeout(peekT); if (peekEl) { const el = peekEl; el.classList.add('out'); setTimeout(() => el.remove(), 160); peekEl = null; } }
 
+// ---------- call stage ----------
 function renderStageMaybe() {
   const r = S.route;
-  if (r.view === 'home') return;
+  if (r.view === 'home' || !els.stageWrap) return;
   const c = S.channels.get(r.ch);
-  if (c && (c.kind === 'voice' || c.kind === 'dm')) renderStage();
-}
-
-let prevStage = null;
-function renderStage() {
-  const wrap = els.stageWrap;
-  if (!wrap) return;
-  const c = S.channels.get(S.route.ch);
-  const ps = participants(c.id);
-  const mine = call.ch === c.id;
-  if (stageCleanup) { stageCleanup(); stageCleanup = null; }
-  clear(wrap);
-  if (c.kind === 'dm' && !ps.length && !mine) return;
-  const stage = h('div.stage' + (c.kind === 'dm' ? '.in-dm' : ''));
-  const grid = h('div.stage-grid');
-  const tiles = [];
-  for (const p of ps) {
-    const me = p.cid === S.cid;
-    const cam = me ? call.cam : (p.video ? remoteTrack(p.cid, 'cam') : null);
-    const scr = me ? call.screen : (p.screen ? remoteTrack(p.cid, 'screen') : null);
-    if (scr) tiles.push(tile(p, scr, 'screen', me));
-    tiles.push(tile(p, cam, 'cam', me));
-  }
-  const bar = h('div.stage-bar');
-  if (mine) {
-    const st = { m: call.muted || call.deaf, d: call.deaf, c: !!call.cam, s: !!call.screen };
-    const f = (k) => (prevStage && prevStage[k] !== st[k] ? '.flip' : '');
-    prevStage = st;
-    bar.append(
-      h('button.round' + f('m') + (call.muted || call.deaf ? '.off' : ''), { title: call.muted ? 'Unmute' : 'Mute', onclick: () => toggleMute() }, icon(call.muted || call.deaf ? 'micOff' : 'mic')),
-      h('button.round' + f('d') + (call.deaf ? '.off' : ''), { title: call.deaf ? 'Undeafen' : 'Deafen', onclick: () => toggleDeaf() }, icon(call.deaf ? 'headOff' : 'head')),
-      h('button.round' + f('c') + (call.cam ? '.on' : ''), { title: call.cam ? 'Turn off camera' : 'Turn on camera', onclick: () => toggleCam() }, icon(call.cam ? 'video' : 'videoOff')),
-      h('button.round' + f('s') + (call.screen ? '.on' : ''), { title: call.screen ? 'Stop sharing' : 'Share your screen', onclick: () => toggleScreen() }, icon('screen')),
-      h('button.round.hang', { title: 'Leave call', onclick: () => leave() }, icon('hang')));
-  } else {
-    bar.append(h('button.round.join', { onclick: () => join(c.id) }, icon('phone'), c.kind === 'dm' ? 'Join call' : 'Join voice'));
-  }
-  if (!tiles.length) {
-    grid.append(h('div.stage-empty', null, h('h3', null, c.kind === 'voice' ? c.name : 'Call'),
-      ''));
-  } else grid.append(...tiles);
-  stage.append(grid, bar);
-  wrap.append(stage);
-  // fit tiles to the stage
-  const layout = () => {
-    const n = tiles.length;
-    if (!n) return;
-    const W = grid.clientWidth - 24, H = grid.clientHeight - 24, gap = 8;
-    let best = { w: 0, cols: 1 };
-    for (let cols = 1; cols <= n; cols++) {
-      const rows = Math.ceil(n / cols);
-      const w = Math.min((W - gap * (cols - 1)) / cols, ((H - gap * (rows - 1)) / rows) * 16 / 9);
-      if (w > best.w) best = { w, cols };
-    }
-    grid.style.gridTemplateColumns = `repeat(${best.cols}, ${Math.floor(best.w)}px)`;
-  };
-  const ro = new ResizeObserver(layout);
-  ro.observe(grid);
-  layout();
-  stageCleanup = () => ro.disconnect();
-  updateSpeaking();
-}
-
-const seenTiles = new Set();
-function tile(p, track, kind, me) {
-  const u = user(p.uid);
-  const tkey = p.cid + kind;
-  const fresh = !seenTiles.has(tkey);
-  seenTiles.add(tkey);
-  const t = h('div.tile' + (fresh ? '.enter' : '') + (kind === 'screen' ? '.screen' : '') + (me && kind === 'cam' ? '.mirror' : ''), { dataset: { cid: p.cid, kind } });
-  if (track) {
-    const v = videoFor(track);
-    t.append(v);
-    v.play().catch(() => {});
-    t.append(h('button.fs', { title: 'Full screen', onclick: () => (t.requestFullscreen ? t.requestFullscreen() : v.webkitEnterFullscreen && v.webkitEnterFullscreen()) }, icon('expand', 'sm')));
-  } else {
-    t.style.background = 'color-mix(in srgb, ' + u.color + ' 22%, #1d1b19)';
-    t.append(avatar(p.uid, 96));
-  }
-  t.append(h('div.label', null, kind === 'cam' && (p.deaf ? icon('headOff') : p.muted ? icon('micOff') : null), h('span', null, (kind === 'screen' ? `${u.display}'s screen` : u.display) + (me ? ' (you)' : ''))));
-  return t;
-}
-
-function updateSpeaking() {
-  document.querySelectorAll('.tile[data-kind="cam"]').forEach(t => t.classList.toggle('speaking', isSpeaking(t.dataset.cid)));
-  document.querySelectorAll('.voice-user .av').forEach(a => a.classList.toggle('speaking', isSpeaking(a.dataset.cid)));
+  if (c && (isVoiceKind(c.kind) || c.kind === 'dm')) renderStage(els.stageWrap, c);
 }
 
 // ---------- notifications + ring ----------
@@ -1048,7 +980,8 @@ function showRing(m) {
   hideRing();
   ringCh = m.ch;
   ringtone(true);
-  ringEl = h('div.ring', null, avatar(m.from, 72), h('h3', null, displayName(m.from)), h('p', null, 'is calling you'),
+  const gd = S.dms.get(m.ch);
+  ringEl = h('div.ring', null, avatar(m.from, 72), h('h3', null, displayName(m.from)), h('p', null, gd && gd.group ? `calling ${dmTitle(gd)}` : 'is calling you'),
     h('div.acts', null,
       h('button.round.hang', { title: 'Decline', onclick: () => { sock.send({ t: 'ring.decline', ch: m.ch }); hideRing(); } }, icon('hang')),
       h('button.round.join', { title: 'Accept', style: { padding: '0 18px' }, onclick: () => { const ch = m.ch; hideRing(); navigate('/dm/' + ch); join(ch); } }, icon('phone'), 'Accept')));

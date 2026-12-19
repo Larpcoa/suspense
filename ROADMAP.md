@@ -36,7 +36,7 @@ Every item from the feature list, grouped into batches. `[x]` shipped, `[ ]` to 
 - [x] Server banner, description, invite splash
 - [x] Categories, drag-and-drop ordering, "Move to"
 - [x] Announcement, forum (tags, sorting, guidelines), media channels
-- [ ] Stage channels (moved to batch 3)
+- [x] Stage channels (done in batch 3)
 - [x] Slowmode, age-restricted flag
 - [x] Server folders with names + colors, server templates
 - [x] Roles: colors (incl. gradient), icons, order, hoisting, ~40 permissions, per-channel overrides
@@ -45,22 +45,22 @@ Every item from the feature list, grouped into batches. `[x]` shipped, `[ ]` to 
 - [x] Server discovery, server tags
 - [x] Events with RSVP
 - [x] Follow announcement channels across servers
-- [ ] Soundboard (moved to batch 3)
+- [x] Soundboard (done in batch 3)
 - [x] Server insights
 - [x] Clan tags
 
 ## Batch 3: voice, video, streaming
 - [x] Voice channels, DM calls, screen share, per-user volume, mute/deafen, echo cancellation, noise suppression, auto gain
-- [ ] Group calls in group DMs
-- [ ] Push-to-talk
-- [ ] Server mute/deafen (moderators)
-- [ ] Watch multiple streams, stream previews, Go Live quality settings
-- [ ] Stage channels (speakers, audience, raise hand)
-- [ ] Voice channel status
-- [ ] Activities (watch together, games in a call)
-- [ ] Background blur, camera filters
-- [ ] SFU for bigger calls
-- [ ] Device icons
+- [x] Group calls in group DMs
+- [x] Push-to-talk (rebindable key or mouse button, release delay; forced when a role lacks Voice activity)
+- [x] Server mute/deafen, move, disconnect (moderators)
+- [x] Watch multiple streams, spotlight, stream previews, Go Live quality (resolution, fps, audio)
+- [x] Stage channels (speakers, audience, raise hand)
+- [x] Voice channel status
+- [x] Activities: Watch Together, Sketch, Four in a Row
+- [x] Background blur, camera filters
+- [ ] SFU for bigger calls (mesh caps calls at 10; needs a Cloudflare Realtime app)
+- [x] Device icons, soundboard
 
 ## Batch 4: profiles, customization
 - [ ] Banner, pronouns, profile theme colors, per-server avatar (per-server nickname done)

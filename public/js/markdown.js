@@ -86,7 +86,7 @@ function inline(s, hold) {
   });
   s = s.replace(/<#([0-9a-z]{11})>/g, (_, id) => {
     const c = S.channels.get(id);
-    return hold(c ? `<span class="ment chan-ment" data-ch="${id}">${c.kind === 'voice' ? '🔊' : '#'}${esc(c.name)}</span>` : '<span class="ment chan-ment gone">#unknown</span>');
+    return hold(c ? `<span class="ment chan-ment" data-ch="${id}">${c.kind === 'voice' || c.kind === 'stage' ? '🔊' : '#'}${esc(c.name)}</span>` : '<span class="ment chan-ment gone">#unknown</span>');
   });
   s = s.replace(/(^|[^\w<])@(everyone|here)\b/g, (_, pre, w) => pre + hold(`<span class="ment everyone">@${w}</span>`));
   // masked links [text](url)

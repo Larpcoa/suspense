@@ -3,7 +3,7 @@ import { h, icon, clear, toast, copyText, initials } from './util.js';
 import { api, upload, fileUrl, emojiUrl, setToken } from './api.js';
 import { S, user, displayName, emit, apply, pref, dmTitle, isRequest } from './state.js';
 import { modal, formModal, confirmModal, avatar, pickFile } from './ui.js';
-import { call, switchMic, switchSpeaker, getMicLevel } from './voice.js';
+import { call, switchMic, switchSpeaker, getMicLevel, keyLabel, pttKey, refreshInputMode, camFx, camFxPref, setCamFx, CAM_FILTERS, goLivePref, setGoLive } from './voice.js';
 
 const COLORS = ['#c2410c', '#0f766e', '#4d7c0f', '#1d4ed8', '#9333ea', '#be123c', '#a16207', '#0e7490', '#7c2d12', '#15803d', '#6d28d9', '#b45309'];
 
@@ -112,8 +112,8 @@ export async function startDmByName(name, openDm, throwErr) {
 // ---------- user settings ----------
 export function userSettings(start = 'profile') {
   let tab = start;
-  let meterT = null, testStream = null;
-  const stopTest = () => { clearInterval(meterT); if (testStream) testStream.getTracks().forEach(t => t.stop()); testStream = null; };
+  let meterT = null, testStream = null, stopCam = null;
+  const stopTest = () => { clearInterval(meterT); if (testStream) testStream.getTracks().forEach(t => t.stop()); testStream = null; if (stopCam) { stopCam(); stopCam = null; } };
   modal((close) => {
     const nav = h('nav');
     const pane = h('div.pane');
@@ -191,11 +191,107 @@ export function userSettings(start = 'profile') {
       })();
       mic.onchange = () => { switchMic(mic.value); draw(); };
       spk.onchange = () => switchSpeaker(spk.value);
-      cam.onchange = () => localStorage.setItem('suspense.cam', cam.value);
+      cam.onchange = () => { localStorage.setItem('suspense.cam', cam.value); fxPreview(); };
       wrap.append(
         h('label.field', null, h('span', null, 'Microphone'), mic, h('div.meter', null, bar)),
-        h('label.field', null, h('span', null, 'Speaker'), spk),
-        h('label.field', null, h('span', null, 'Camera'), cam));
+        h('label.field', null, h('span', null, 'Speaker'), spk));
+
+      // input mode
+      const modes = ['vad', 'ptt'];
+      let mode = localStorage.getItem('suspense.inputMode') === 'ptt' ? 'ptt' : 'vad';
+      const pttBox = h('div.ptt-box');
+      const seg = h('div.seg', { style: { '--n': 2, '--i': modes.indexOf(mode) } });
+      const drawPtt = () => {
+        clear(pttBox);
+        pttBox.classList.toggle('open', mode === 'ptt');
+        if (mode !== 'ptt') return;
+        const keyBtn = h('button.keycap', { type: 'button' }, keyLabel(pttKey()));
+        keyBtn.onclick = () => {
+          keyBtn.classList.add('rec');
+          keyBtn.textContent = 'Press a key';
+          const done = (code) => {
+            removeEventListener('keydown', kd, true); removeEventListener('mousedown', md, true);
+            localStorage.setItem('suspense.pttKey', code);
+            keyBtn.classList.remove('rec');
+            keyBtn.textContent = keyLabel(code);
+            refreshInputMode();
+          };
+          const kd = (e) => { e.preventDefault(); e.stopPropagation(); if (e.code === 'Escape') { done(pttKey()); return; } done(e.code); };
+          const md = (e) => { if (e.button > 2) { e.preventDefault(); done('Mouse' + (e.button + 1)); } };
+          addEventListener('keydown', kd, true); addEventListener('mousedown', md, true);
+        };
+        const delay = h('input', { type: 'range', min: 0, max: 1000, step: 20, value: +(localStorage.getItem('suspense.pttDelay') || 120) });
+        const dl = h('span.dim', null, `${delay.value} ms`);
+        delay.oninput = () => { localStorage.setItem('suspense.pttDelay', delay.value); dl.textContent = `${delay.value} ms`; };
+        pttBox.append(
+          h('div.row-set', null, h('span', null, 'Shortcut'), keyBtn),
+          h('div.row-set', null, h('span', null, 'Release delay'), h('div.range-row', null, delay, dl)),
+          h('div.row-set', null, h('span', null, 'Click sound'), toggle(localStorage.getItem('suspense.pttSound') !== 'off', (v) => localStorage.setItem('suspense.pttSound', v ? 'on' : 'off'))));
+      };
+      for (const m of modes) seg.append(h('button' + (m === mode ? '.on' : ''), { onclick: () => {
+        mode = m;
+        localStorage.setItem('suspense.inputMode', m);
+        seg.style.setProperty('--i', modes.indexOf(m));
+        seg.querySelectorAll('button').forEach((b, i) => b.classList.toggle('on', modes[i] === m));
+        drawPtt();
+        refreshInputMode();
+      } }, m === 'vad' ? 'Voice activity' : 'Push to talk'));
+      drawPtt();
+      wrap.append(h('h3', null, 'Input mode'), seg, pttBox);
+
+      // camera + effects
+      const fxv = h('video', { autoplay: true, muted: true, playsInline: true });
+      const fxBox = h('div.fx-prev', null, fxv, h('div.fx-off', null, icon('videoOff')));
+      let pref = camFxPref();
+      let rawPrev = null, fxTrack = null;
+      const stopPrev = () => { if (fxTrack && fxTrack !== rawPrev) fxTrack.stop(); if (rawPrev) rawPrev.stop(); rawPrev = fxTrack = null; fxv.srcObject = null; fxBox.classList.remove('live'); };
+      const fxPreview = async () => {
+        if (!fxBox.isConnected && rawPrev === null && !fxBox.dataset.want) return;
+        stopPrev();
+        try {
+          const id = localStorage.getItem('suspense.cam');
+          const st = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 640 }, height: { ideal: 360 }, ...(id ? { deviceId: id } : {}) } });
+          rawPrev = st.getVideoTracks()[0];
+          fxTrack = await camFx(rawPrev, pref);
+          fxv.srcObject = new MediaStream([fxTrack]);
+          fxBox.classList.add('live');
+        } catch {}
+      };
+      stopCam = stopPrev;
+      const startBtn = h('button.btn', { type: 'button', onclick: () => { fxBox.dataset.want = '1'; startBtn.remove(); fxPreview(); } }, icon('video', 'sm'), 'Test camera');
+      const filters = h('div.fx-filters');
+      const drawFilters = () => {
+        clear(filters);
+        for (const k of Object.keys(CAM_FILTERS)) filters.append(h('button.fx' + (pref.filter === k ? '.on' : ''), { type: 'button', onclick: async () => {
+          pref = { ...pref, filter: k };
+          drawFilters();
+          await setCamFx(pref);
+          if (rawPrev) { if (fxTrack && fxTrack !== rawPrev) fxTrack.stop(); fxTrack = await camFx(rawPrev, pref); fxv.srcObject = new MediaStream([fxTrack]); }
+        } }, h('i', { style: { filter: CAM_FILTERS[k] || 'none' } }), h('span', null, k === 'none' ? 'None' : k[0].toUpperCase() + k.slice(1))));
+      };
+      drawFilters();
+      wrap.append(h('h3', null, 'Video'),
+        h('label.field', null, h('span', null, 'Camera'), cam),
+        fxBox, startBtn,
+        h('div.row-set', null, h('span', null, 'Blur background'), toggle(pref.blur, async (v) => {
+          pref = { ...pref, blur: v };
+          await setCamFx(pref);
+          if (rawPrev) { if (fxTrack && fxTrack !== rawPrev) fxTrack.stop(); fxTrack = await camFx(rawPrev, pref); fxv.srcObject = new MediaStream([fxTrack]); }
+        })),
+        h('span.label', null, 'Filter'), filters);
+
+      // go live
+      const g = goLivePref();
+      const set = (patch) => setGoLive({ ...goLivePref(), ...patch });
+      wrap.append(h('h3', null, 'Screen share'),
+        h('div.row-set', null, h('span', null, 'Resolution'), selectEl([[720, '720p'], [1080, '1080p'], [1440, '1440p'], [0, 'Source']], g.res, (v) => set({ res: +v }))),
+        h('div.row-set', null, h('span', null, 'Frame rate'), selectEl([[15, '15 fps'], [30, '30 fps'], [60, '60 fps']], g.fps, (v) => set({ fps: +v }))),
+        h('div.row-set', null, h('span', null, 'Share audio'), toggle(g.audio, (v) => set({ audio: v }))));
+
+      // soundboard
+      const sb = h('input', { type: 'range', min: 0, max: 1, step: 0.05, value: +(localStorage.getItem('suspense.sbVol') || 0.8) });
+      sb.oninput = () => localStorage.setItem('suspense.sbVol', sb.value);
+      wrap.append(h('h3', null, 'Soundboard'), h('div.row-set', null, h('span', null, 'Volume'), h('div.range-row', null, sb)));
       return wrap;
     };
     const look = () => {
@@ -296,6 +392,12 @@ export function userSettings(start = 'profile') {
   }, { wide: true, onClose: stopTest });
 }
 
+function selectEl(opts, val, onchange) {
+  const el = h('select.input.sel', { onchange: () => onchange(el.value) });
+  for (const [v, l] of opts) el.append(h('option', { value: String(v), selected: String(v) === String(val) }, l));
+  return el;
+}
+
 function toggle(on, set) {
   const sw = h('button.switch' + (on ? '.on' : ''), { role: 'switch', 'aria-checked': String(on), onclick: async () => {
     const next = !sw.classList.contains('on');
@@ -325,7 +427,7 @@ export function quickSwitcher(navigate) {
       for (const d of S.dms.values()) if (!isRequest(d)) out.push({ label: dmTitle(d), sub: d.group ? 'Group' : '', ic: d.group ? 'users' : 'at', path: '/dm/' + d.id, last: d.last || '' });
       for (const s of S.servers.values()) {
         out.push({ label: s.name, sub: 'Server', ic: 'home', path: '/s/' + s.id, last: '' });
-        for (const c of s.channels) out.push({ label: c.name, sub: s.name, ic: c.kind === 'voice' ? 'voice' : c.kind === 'thread' ? 'thread' : 'hash', path: `/s/${s.id}/${c.id}`, last: c.last || '' });
+        for (const c of s.channels) out.push({ label: c.name, sub: s.name, ic: c.kind === 'voice' ? 'voice' : c.kind === 'stage' ? 'stage' : c.kind === 'thread' ? 'thread' : 'hash', path: `/s/${s.id}/${c.id}`, last: c.last || '' });
       }
       return out;
     };

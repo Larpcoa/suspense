@@ -10,6 +10,9 @@ const PEOPLE = {
   jun: { display: 'Jun', color: '#1d4ed8', status: 'in the lab', semoji: '🧪', presence: 'dnd', bio: 'kinetics enjoyer (forced)' },
   nova: { display: 'Nova', color: '#9333ea', status: '', semoji: null, presence: 'online', bio: '' },
   pia: { display: 'Pia', color: '#a16207', status: '', semoji: null, presence: 'online', bio: '' },
+  ozzy: { display: 'Ozzy', color: '#0369a1', status: 'listening in', semoji: '🎧', presence: 'online', bio: '' },
+  lux: { display: 'Lux', color: '#c2410c', status: '', semoji: null, presence: 'online', bio: 'orgo survivor' },
+  ren: { display: 'Ren', color: '#4d7c0f', status: '', semoji: null, presence: 'idle', bio: '' },
 };
 
 const REPLIES = {
@@ -143,6 +146,62 @@ function scheduleImage() {
   });
 }
 
+// Short synthesized clips for the demo soundboard (16 kHz mono WAV).
+function clip(kind) {
+  const SR = 16000;
+  const dur = { horn: 1.1, bruh: 0.7, trombone: 1.9 }[kind];
+  const N = Math.floor(dur * SR);
+  const pcm = new Int16Array(N);
+  let ph = [0, 0, 0];
+  for (let i = 0; i < N; i++) {
+    const t = i / SR;
+    let s = 0;
+    if (kind === 'horn') {
+      const env = Math.min(1, t / 0.02) * (t < 0.3 ? 1 : t < 0.38 ? 0.2 : 1) * Math.min(1, (dur - t) / 0.15);
+      [415, 523, 622].forEach((f, k) => { ph[k] += f / SR; s += ((ph[k] % 1) * 2 - 1) * 0.22; });
+      s *= env;
+    } else if (kind === 'bruh') {
+      const f = 150 - t * 70;
+      ph[0] += f / SR;
+      const env = Math.min(1, t / 0.03) * Math.min(1, (dur - t) / 0.2);
+      s = (Math.sin(ph[0] * 2 * Math.PI) * 0.6 + Math.sin(ph[0] * 4 * Math.PI) * 0.3 + Math.sin(ph[0] * 6 * Math.PI) * 0.15) * env * 0.8;
+    } else {
+      const notes = [[311, 0.35], [294, 0.35], [277, 0.35], [262, 0.85]];
+      let acc = 0, f = 262, lt = 0, nd = 0.85;
+      for (const [nf, d] of notes) { if (t < acc + d) { f = nf; lt = t - acc; nd = d; break; } acc += d; }
+      const wob = nd > 0.5 ? 1 + Math.sin(lt * 2 * Math.PI * 6) * 0.03 * Math.min(1, lt * 3) : 1;
+      ph[0] += f * wob / SR;
+      const env = Math.min(1, lt / 0.03) * Math.min(1, (nd - lt) / 0.06);
+      const x = ph[0] % 1;
+      s = ((x < 0.5 ? 4 * x - 1 : 3 - 4 * x) * 0.5 + Math.sin(ph[0] * 2 * Math.PI) * 0.3) * env * 0.7;
+    }
+    pcm[i] = Math.max(-1, Math.min(1, s)) * 32767;
+  }
+  const data = new Uint8Array(44 + N * 2);
+  const dv = new DataView(data.buffer);
+  const w = (o, str) => { for (let j = 0; j < str.length; j++) data[o + j] = str.charCodeAt(j); };
+  w(0, 'RIFF'); dv.setUint32(4, 36 + N * 2, true); w(8, 'WAVE'); w(12, 'fmt ');
+  dv.setUint32(16, 16, true); dv.setUint16(20, 1, true); dv.setUint16(22, 1, true); dv.setUint32(24, SR, true); dv.setUint32(28, SR * 2, true); dv.setUint16(32, 2, true); dv.setUint16(34, 16, true);
+  w(36, 'data'); dv.setUint32(40, N * 2, true);
+  new Int16Array(data.buffer, 44).set(pcm);
+  return { data };
+}
+
+// A benzene ring, drawn the way you'd sketch it on a whiteboard.
+function benzene() {
+  const strokes = [];
+  const cx = 0.5, cy = 0.5, r = 0.2, ar = 16 / 9;
+  const pt = (k, rr = r) => [cx + Math.cos(Math.PI / 3 * k - Math.PI / 2) * rr / ar, cy + Math.sin(Math.PI / 3 * k - Math.PI / 2) * rr];
+  const hex = [];
+  for (let k = 0; k <= 6; k++) hex.push(...pt(k));
+  strokes.push({ c: '#f4f4f5', w: 5, p: hex, u: 'mila' });
+  const ring = [];
+  for (let a = 0; a <= 36; a++) { const t = a / 36 * Math.PI * 2; ring.push(cx + Math.cos(t) * r * 0.58 / ar, cy + Math.sin(t) * r * 0.58); }
+  strokes.push({ c: '#60a5fa', w: 4, p: ring, u: 'jun' });
+  strokes.push({ c: '#fbbf24', w: 4, p: [0.72, 0.28, 0.8, 0.22, 0.86, 0.24], u: 'mila' });
+  return strokes.map(s => ({ ...s, p: s.p.map(n => Math.round(n * 1000) / 1000) }));
+}
+
 function hum() {
   const SR = 8000;
   // an original little tune, hummed
@@ -248,6 +307,29 @@ export const demo = {
     const catVoice = chan('category', 'Voice', 7);
     chan('voice', 'Lounge', 8, '', catVoice);
     const studyRoom = chan('voice', 'Study room', 9, '', catVoice);
+    const townHall = chan('stage', 'Town hall', 10, 'Finals AMA: ask Theo anything', catVoice);
+    for (const m of [P.nova, P.pia, P.ozzy, P.lux, P.ren]) this.sql.exec('INSERT OR IGNORE INTO members (sid,uid,joined) VALUES (?,?,?)', sid, m, now - 20 * H);
+    // people already hanging out in voice (shown, never connected to)
+    const ghost = (ch, u, st) => this.sql.exec('INSERT OR REPLACE INTO ghosts (ch,uid,state) VALUES (?,?,?)', ch, u, JSON.stringify({ muted: false, deaf: false, video: false, screen: false, since: now - 40 * M, smute: false, sdeaf: false, suppress: false, hand: null, dev: 'desktop', ptt: false, ...st }));
+    ghost(studyRoom, mila, {});
+    ghost(studyRoom, jun, { muted: true, dev: 'mobile' });
+    this.sql.exec('UPDATE channels SET vstatus=? WHERE id=?', 'ch. 9 kinetics, no talking about ch. 10', studyRoom);
+    ghost(townHall, theo, {});
+    ghost(townHall, P.pia, {});
+    ghost(townHall, P.nova, { suppress: true, muted: true, hand: now - 3 * M });
+    ghost(townHall, P.ozzy, { suppress: true, muted: true, dev: 'mobile' });
+    ghost(townHall, P.lux, { suppress: true, muted: true });
+    ghost(townHall, P.ren, { suppress: true, muted: true, hand: now - M });
+    this.sql.exec('INSERT OR REPLACE INTO acts (ch,kind,host,state,started) VALUES (?,?,?,?,?)', studyRoom, 'sketch', mila,
+      JSON.stringify({ strokes: benzene().map(st => ({ ...st, u: st.u === 'jun' ? jun : mila })), bg: '#151517' }), now - 20 * M);
+    // soundboard
+    const snd = async (id, name, emoji, by, kind) => {
+      const f = await this.demoAsset(id, by, 'audio/wav', name + '.wav', async () => clip(kind));
+      this.sql.exec('INSERT OR IGNORE INTO sounds (id,sid,name,emoji,file,vol,creator) VALUES (?,?,?,?,?,?,?)', at(now - 10 * H), sid, name, emoji, f.id, 0.8, by);
+    };
+    await snd('demohorn001', 'airhorn', '📯', theo, 'horn');
+    await snd('demobruh001', 'bruh', '😐', jun, 'bruh');
+    await snd('demotromb01', 'sad trombone', '🎺', mila, 'trombone');
     const tags = [{ id: 'kin', name: 'kinetics', emoji: '⏱️' }, { id: 'gas', name: 'gases', emoji: '🎈' }, { id: 'eq', name: 'equilibrium', emoji: '⚖️' }, { id: 'ok', name: 'solved', emoji: '✅', mod: false }];
     this.sql.exec('UPDATE channels SET tags=? WHERE id=?', JSON.stringify(tags), forum);
     this.sql.exec('UPDATE servers SET welcome=? WHERE id=?', JSON.stringify({ descr: 'Where the 4am quiz happens.', items: [

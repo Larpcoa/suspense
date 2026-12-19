@@ -23,8 +23,10 @@ export const S = {
   saved: new Set(),       // saved message ids
   due: 0,                 // reminders that fired and haven't been seen
   holdRead: new Set(),    // channels marked unread while open
+  acts: new Map(),        // ch -> running activity
 };
 
+export const isVoiceKind = (k) => k === 'voice' || k === 'stage';
 export const F_SILENT = 1, F_NOPING = 2, F_NOEMBED = 4, F_VOICE = 8, F_EVERYONE = 16;
 
 export function pref(k, fallback = null) {
@@ -176,6 +178,7 @@ export function apply(m) {
       S.dmUnread = m.dmUnread || {};
       S.mentions = m.mentions || {};
       S.rel = m.rel || {};
+      S.acts = new Map((m.acts || []).map(a => [a.ch, a]));
       S.prefs = m.prefs || {};
       S.receipts = m.receipts || {};
       S.saved = new Set(m.saved || []);
@@ -398,6 +401,17 @@ export function apply(m) {
       if (!S.typing.has(m.ch)) S.typing.set(m.ch, new Map());
       S.typing.get(m.ch).set(m.uid, Date.now() + 8000);
       emit('typing', m.ch);
+      break;
+    }
+    case 'act': {
+      if (m.act) S.acts.set(m.ch, m.act); else S.acts.delete(m.ch);
+      emit('act', m.ch);
+      break;
+    }
+    case 'act.ev': {
+      const a = S.acts.get(m.ch);
+      if (a && a.kind === 'sketch') a.state.strokes.push(m.stroke);
+      emit('act.ev', m);
       break;
     }
     case 'voice': {

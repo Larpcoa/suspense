@@ -8,13 +8,13 @@ import { newId, code, bad, forbid, missing, json, str, timeOf } from './util.js'
 import { features } from './features.js';
 import { ALL, DEFAULT, CHANNEL_PERMS, parse, fmt, basePerms, channelPerms, topPos } from '../public/js/perms.js';
 
-const KINDS = ['text', 'voice', 'news', 'forum', 'media', 'category'];
+const KINDS = ['text', 'voice', 'stage', 'news', 'forum', 'media', 'category'];
 const TEXTY = ['text', 'news', 'thread'];
 const COLOR = /^#[0-9a-f]{6}$/i;
 const clean = (v, max) => String(v == null ? '' : v).trim().slice(0, max);
 const chanName = (kind, v) => {
   const n = str(v, 60, 'Name');
-  if (kind === 'voice' || kind === 'category') return n.slice(0, 40);
+  if (kind === 'voice' || kind === 'stage' || kind === 'category') return n.slice(0, 40);
   return n.toLowerCase().replace(/\s+/g, '-').replace(/[^\p{L}\p{N}\-_]/gu, '').slice(0, 40) || 'channel';
 };
 
@@ -648,7 +648,7 @@ export const servers = {
       const visible = new Set(out.channels.map(c => c.id));
       const general = this.all("SELECT * FROM channels WHERE sid=? AND kind IN ('text','news') ORDER BY pos", sid).find(c => this.canSee(c, me.id));
       if (general) this.systemMessage(general.id, me.id, 'join');
-      this.send([me.id], { t: 'server', server: out, users, voice: this.voiceStates().filter(v => visible.has(v.ch)), online: aud.filter(u => this.visibleOnline(u)) });
+      this.send([me.id], { t: 'server', server: out, users, voice: this.voiceStates(visible).filter(v => visible.has(v.ch)), online: aud.filter(u => this.visibleOnline(u)) });
       return json(out);
     }
     return json(this.serverPayload(s, me.id));
@@ -698,7 +698,7 @@ export const servers = {
     const end = b.end ? +b.end : null;
     if (end && end <= start) bad('The end has to be after the start');
     let ch = null, loc = null;
-    if (b.ch) { const c = this.channel(b.ch); if (!c || c.sid !== sid || c.kind !== 'voice') bad('Pick a voice channel'); ch = c.id; }
+    if (b.ch) { const c = this.channel(b.ch); if (!c || c.sid !== sid || (c.kind !== 'voice' && c.kind !== 'stage')) bad('Pick a voice channel'); ch = c.id; }
     else loc = str(b.loc, 100, 'Location');
     const id = newId();
     this.sql.exec('INSERT INTO events (id,sid,ch,name,descr,loc,start,end,creator,cover) VALUES (?,?,?,?,?,?,?,?,?,?)', id, sid, ch, str(b.name, 100, 'Event name'), clean(b.descr, 1000), loc, start, end, me.id, b.cover ? this.fileMeta(b.cover, me.id).id : null);

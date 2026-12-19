@@ -867,7 +867,7 @@ export function chatView(chId, opts = {}) {
         items = [...custom, ...uni.slice(0, 10 - custom.length)];
       } else if (m[2] === '#') {
         items = server.channels.filter(c => c.kind !== 'thread' && c.name.toLowerCase().includes(q)).slice(0, 8)
-          .filter(c => c.kind !== 'category').map(c => ({ glyph: icon({ voice: 'voice', news: 'megaphone', forum: 'forum', media: 'image' }[c.kind] || 'hash', 'sm'), label: c.name, dim: c.kind === 'voice' ? 'Voice' : '', insert: `#${c.name} ` }));
+          .filter(c => c.kind !== 'category').map(c => ({ glyph: icon({ voice: 'voice', stage: 'stage', news: 'megaphone', forum: 'forum', media: 'image' }[c.kind] || 'hash', 'sm'), label: c.name, dim: c.kind === 'voice' ? 'Voice' : c.kind === 'stage' ? 'Stage' : '', insert: `#${c.name} ` }));
       } else {
         const pool = isDm ? dm.users : server.members;
         items = pool.map(user).filter(u => u.name.includes(q) || (u.display || '').toLowerCase().includes(q)).slice(0, 8)

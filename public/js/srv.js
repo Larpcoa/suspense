@@ -9,9 +9,10 @@ import { modal, formModal, confirmModal, avatar, pickFile, menu, popover, closeP
 import { openPicker, emojiGlyph } from './pickers.js';
 import { PERMS, LABEL, CHANNEL_PERMS, parse } from './perms.js';
 import { render } from './markdown.js';
+import { playSoundLocal } from './voice.js';
 
-export const KIND_ICON = { text: 'hash', news: 'megaphone', forum: 'forum', media: 'image', voice: 'voice', category: 'folder', thread: 'thread' };
-const KIND_NAME = { text: 'Text', news: 'Announce', forum: 'Forum', media: 'Media', voice: 'Voice' };
+export const KIND_ICON = { text: 'hash', news: 'megaphone', forum: 'forum', media: 'image', voice: 'voice', stage: 'stage', category: 'folder', thread: 'thread' };
+const KIND_NAME = { text: 'Text', news: 'Announce', forum: 'Forum', media: 'Media', voice: 'Voice', stage: 'Stage' };
 const SWATCH = ['#ff5a36', '#f59e0b', '#eab308', '#34c06b', '#14b8a6', '#22d3ee', '#3b82f6', '#6366f1', '#a855f7', '#ec4899', '#f43f5e', '#94a3b8'];
 const SLOW = [[0, 'Off'], [5, '5s'], [10, '10s'], [15, '15s'], [30, '30s'], [60, '1m'], [120, '2m'], [300, '5m'], [600, '10m'], [900, '15m'], [1800, '30m'], [3600, '1h'], [7200, '2h'], [21600, '6h']];
 const live = (s) => S.servers.get(s.id) || s;
@@ -80,13 +81,13 @@ export function createChannel(s, kind = 'text', navigate, cat) {
   const kinds = h('div.kind-pick');
   const drawKinds = () => {
     clear(kinds);
-    for (const id of ['text', 'voice', 'news', 'forum', 'media']) kinds.append(h('button.kind' + (k === id ? '.on' : ''), { type: 'button', onclick: () => { k = id; name.placeholder = id === 'voice' ? 'Hangout' : 'new-channel'; drawKinds(); } }, icon(KIND_ICON[id]), h('span', null, KIND_NAME[id])));
+    for (const id of ['text', 'voice', 'stage', 'news', 'forum', 'media']) kinds.append(h('button.kind' + (k === id ? '.on' : ''), { type: 'button', onclick: () => { k = id; name.placeholder = id === 'voice' ? 'Hangout' : id === 'stage' ? 'Town hall' : 'new-channel'; drawKinds(); } }, icon(KIND_ICON[id]), h('span', null, KIND_NAME[id])));
   };
   drawKinds();
   let priv = false;
   const catSel = h('select.input.sel');
   catSel.append(h('option', { value: '' }, 'No category'));
-  for (const c of cats) catSel.append(h('option', { value: c.id, selected: c.id === (cat || (cats[0] && kind !== 'voice' ? cats[0].id : cats.find(x => /voice/i.test(x.name))?.id)) }, c.name));
+  for (const c of cats) catSel.append(h('option', { value: c.id, selected: c.id === (cat || (cats[0] && kind !== 'voice' && kind !== 'stage' ? cats[0].id : cats.find(x => /voice/i.test(x.name))?.id)) }, c.name));
   formModal({
     title: 'Create channel',
     fields: [kinds, h('label.field', null, h('span', null, 'Name'), name), cats.length ? h('label.field', null, h('span', null, 'Category'), catSel) : null,
@@ -95,7 +96,7 @@ export function createChannel(s, kind = 'text', navigate, cat) {
     submit: async (f, close) => {
       const c = await api('POST', `/servers/${s.id}/channels`, { name: name.value, kind: k, cat: catSel.value || null, private: priv });
       close();
-      if (k !== 'voice') setTimeout(() => navigate(`/s/${s.id}/${c.id}`), 60);
+      setTimeout(() => navigate(`/s/${s.id}/${c.id}`), 60);
     },
   });
 }
@@ -145,7 +146,7 @@ export function channelSettings(c0, start = 'overview') {
     if (c0.kind === 'forum' || c0.kind === 'media') tabs.push(['tags', 'Tags']);
     tabs.push('-', ['del', `Delete ${isThread ? 'thread' : c0.kind === 'category' ? 'category' : 'channel'}`, true, () => {
       close();
-      confirmModal(`Delete ${c0.kind === 'category' ? c0.name : (c0.kind === 'voice' ? '' : '#') + c0.name}`, c0.kind === 'category' ? 'Its channels stay, without a category.' : 'Its messages go with it.', 'Delete', () => api('DELETE', `/channels/${c0.id}`));
+      confirmModal(`Delete ${c0.kind === 'category' ? c0.name : (c0.kind === 'voice' || c0.kind === 'stage' ? '' : '#') + c0.name}`, c0.kind === 'category' ? 'Its channels stay, without a category.' : 'Its messages go with it.', 'Delete', () => api('DELETE', `/channels/${c0.id}`));
     }]);
     const overview = () => {
       const c = C();
@@ -155,7 +156,7 @@ export function channelSettings(c0, start = 'overview') {
       const save = async (patch) => { try { await api('PATCH', `/channels/${c.id}`, patch); } catch (x) { toast(x.message, true); } };
       const wrap = h('div', null, h('h2', null, isThread ? 'Thread' : c.kind === 'category' ? 'Category' : 'Channel'),
         h('label.field', null, h('span', null, 'Name'), name));
-      if (!['voice', 'category'].includes(c.kind) && !isThread) wrap.append(h('label.field', null, h('span', null, c.kind === 'forum' || c.kind === 'media' ? 'Post guidelines' : 'Topic'), topic));
+      if (!['voice', 'stage', 'category'].includes(c.kind) && !isThread) wrap.append(h('label.field', null, h('span', null, c.kind === 'forum' || c.kind === 'media' ? 'Post guidelines' : 'Topic'), topic));
       wrap.append(err, h('button.btn.primary', { onclick: async () => { err.textContent = ''; try { await api('PATCH', `/channels/${c.id}`, { name: name.value, ...(c.kind !== 'voice' && c.kind !== 'category' && !isThread ? { topic: topic.value } : {}) }); toast('Saved'); } catch (x) { err.textContent = x.message; } } }, 'Save'));
       if (['text', 'news', 'forum', 'media'].includes(c.kind)) {
         wrap.append(h('div.set-group', null,
@@ -201,7 +202,7 @@ function permEditor(s, C) {
     const allow = parse(cur.allow), deny = parse(cur.deny);
     const grid = h('div.perm-grid');
     for (const [group, items] of PERMS) {
-      const its = items.filter(([k]) => CHANNEL_PERMS.includes(k) && (c.kind !== 'voice' || !['send', 'sendThreads', 'createThreads', 'polls', 'voiceMsgs', 'manageThreads'].includes(k)) && (c.kind === 'voice' || c.kind === 'category' || !['connect', 'speak', 'video', 'vad', 'priority', 'muteMembers', 'deafenMembers', 'moveMembers', 'soundboard'].includes(k)));
+      const its = items.filter(([k]) => CHANNEL_PERMS.includes(k) && (c.kind !== 'voice' && c.kind !== 'stage' || !['send', 'sendThreads', 'createThreads', 'polls', 'voiceMsgs', 'manageThreads'].includes(k)) && (c.kind === 'voice' || c.kind === 'stage' || c.kind === 'category' || !['connect', 'speak', 'video', 'vad', 'priority', 'muteMembers', 'deafenMembers', 'moveMembers', 'soundboard'].includes(k)));
       if (!its.length) continue;
       grid.append(h('div.perm-group', null, group));
       for (const [k, label] of its) {
@@ -282,13 +283,13 @@ export function serverSettings(s0, navigate, start = 'overview') {
     const tabs = [];
     if (P.has('manageServer')) tabs.push(['overview', 'Overview']);
     if (P.has('manageRoles')) tabs.push(['roles', 'Roles']);
-    tabs.push(['emoji', 'Emoji']);
+    tabs.push(['emoji', 'Emoji'], ['sounds', 'Soundboard']);
     if (P.has('manageRoles') || P.has('kick') || P.has('manageNicks')) tabs.push(['members', 'Members']);
     if (P.has('manageServer')) tabs.push(['invites', 'Invites'], ['rules', 'Rules & onboarding'], ['template', 'Template']);
     if (P.has('viewInsights')) tabs.push(['insights', 'Insights']);
     if (owner) tabs.push('-', ['del', 'Delete server', true, () => { close(); deleteServer(s, navigate); }]);
     const shell = settingsShell(close, tabs, start, {
-      overview: () => overviewPane(s), roles: () => rolesPane(s), emoji: () => emojiPane(s), members: () => membersPane(s),
+      overview: () => overviewPane(s), roles: () => rolesPane(s), emoji: () => emojiPane(s), sounds: () => soundsPane(s), members: () => membersPane(s),
       invites: () => invitesPane(s), rules: () => rulesPane(s), template: () => templatePane(s), insights: () => insightsPane(s),
     });
     return shell.el;
@@ -513,6 +514,57 @@ function emojiPane(s0) {
   return wrap;
 }
 
+function soundsPane(s0) {
+  const s = live(s0);
+  const canAdd = can(s.id, 'manageEmoji');
+  const wrap = h('div', null, h('h2', null, 'Soundboard'));
+  let file = null, emoji = '🔊';
+  const pick = h('button.prev.snd-pick', { type: 'button', title: 'Pick an audio file' }, icon('upload'));
+  const name = h('input.input', { placeholder: 'airhorn', maxLength: 32 });
+  const emo = emojiButton(emoji, (v) => { emoji = v; });
+  const vol = h('input', { type: 'range', min: 0.05, max: 1, step: 0.05, value: 1 });
+  const err = h('div.err');
+  pick.onclick = async () => {
+    const [f] = await pickFile('audio/mpeg,audio/ogg,audio/wav,audio/webm,audio/mp4,audio/x-m4a');
+    if (!f) return;
+    if (f.size > 512 * 1024) { err.textContent = 'Sounds are capped at 512 KB'; return; }
+    file = f;
+    clear(pick); pick.append(icon('sound'));
+    pick.classList.add('has');
+    if (!name.value) name.value = f.name.replace(/\.[^.]+$/, '').slice(0, 32);
+    try { const a = new Audio(URL.createObjectURL(f)); a.volume = +vol.value; a.play(); } catch {}
+  };
+  const list = h('div.sound-admin');
+  const count = h('p.dim');
+  const drawList = () => {
+    clear(list);
+    const ss = live(s).sounds || [];
+    count.textContent = `${ss.length} / 48`;
+    for (const x of ss) list.append(h('div.e', null,
+      h('button.icon-btn', { title: 'Preview', onclick: () => playSoundLocal(x, true) }, icon('play', 'sm')),
+      h('span.em', null, x.emoji ? emojiGlyph(x.emoji) : '🔊'), h('span', null, x.name), h('span.dim', null, displayName(x.creator, s.id)),
+      (x.creator === S.me.id || canAdd) ? h('button.icon-btn', { title: 'Delete', onclick: async () => { try { await api('DELETE', `/sounds/${x.id}`); setTimeout(drawList, 80); } catch (e) { toast(e.message, true); } } }, icon('x', 'sm')) : null));
+    if (!ss.length) list.append(h('p.dim', null, 'Everyone still gets the default sounds.'));
+  };
+  const addBtn = h('button.btn.primary', { onclick: async () => {
+    err.textContent = '';
+    if (!file) { err.textContent = 'Pick an audio file first'; return; }
+    addBtn.disabled = true;
+    try {
+      const up = await upload(file);
+      await api('POST', `/servers/${s.id}/sounds`, { name: name.value, file: up.id, emoji, vol: +vol.value });
+      file = null; name.value = ''; clear(pick); pick.append(icon('upload')); pick.classList.remove('has');
+      setTimeout(drawList, 80);
+    } catch (x) { err.textContent = x.message; }
+    addBtn.disabled = false;
+  } }, 'Upload');
+  drawList();
+  if (canAdd) wrap.append(h('div.emoji-add', null, pick, emo, h('label.field', { style: { flex: 1, margin: 0 } }, h('span', null, 'Name'), name), addBtn),
+    h('div.row-set', null, h('span', null, 'Volume'), h('div.range-row', null, vol)), err);
+  wrap.append(count, list);
+  return wrap;
+}
+
 function invitesPane(s) {
   const wrap = h('div', null, h('h2', null, 'Invites'));
   const list = h('div.inv-list', null, h('div.spin'));
@@ -561,11 +613,11 @@ function rulesPane(s0) {
   const wdesc = h('input.input', { value: w.descr || '', maxLength: 200, placeholder: 'What is this place?' });
   let witems = (w.items || []).map(i => ({ ...i }));
   const wbox = h('div.w-items');
-  const chans = s.channels.filter(c => ['text', 'news', 'forum', 'media', 'voice'].includes(c.kind));
+  const chans = s.channels.filter(c => ['text', 'news', 'forum', 'media', 'voice', 'stage'].includes(c.kind));
   const drawW = () => {
     clear(wbox);
     witems.forEach((it, i) => wbox.append(h('div.q-opt', null, emojiButton(it.emoji, (v) => { it.emoji = v; }),
-      select(chans.map(c => [c.id, (c.kind === 'voice' ? '' : '#') + c.name]), it.ch, (v) => { it.ch = v; }),
+      select(chans.map(c => [c.id, (c.kind === 'voice' || c.kind === 'stage' ? '' : '#') + c.name]), it.ch, (v) => { it.ch = v; }),
       h('input.input', { value: it.text, maxLength: 60, placeholder: 'What it\'s for', oninput: (e) => { it.text = e.target.value; } }),
       h('button.icon-btn', { type: 'button', onclick: () => { witems.splice(i, 1); drawW(); } }, icon('x', 'sm')))));
   };
@@ -658,7 +710,7 @@ export function eventsModal(s0, navigate) {
 
 const localInput = (t) => { const d = new Date(t - new Date(t).getTimezoneOffset() * 60000); return d.toISOString().slice(0, 16); };
 export function createEvent(s, done, e) {
-  const voice = s.channels.filter(c => c.kind === 'voice');
+  const voice = s.channels.filter(c => c.kind === 'voice' || c.kind === 'stage');
   let where = e ? (e.ch ? 'voice' : 'place') : (voice.length ? 'voice' : 'place');
   const name = h('input.input', { value: e ? e.name : '', maxLength: 100, required: true, placeholder: 'Movie night' });
   const start = h('input.input', { type: 'datetime-local', value: localInput(e ? e.start : Date.now() + 3600000 - (Date.now() % 1800000)), required: true });
@@ -860,7 +912,7 @@ export function welcomeModal(s, navigate) {
         const c = S.channels.get(it.ch);
         if (!c) return null;
         return h('button.welcome-item', { onclick: () => { close(); navigate(`/s/${s.id}/${c.id}`); } }, h('span.we', null, it.emoji ? emojiGlyph(it.emoji) : icon(KIND_ICON[c.kind] || 'hash')),
-          h('span.grow', null, h('b', null, it.text || c.name), h('span.dim', null, (c.kind === 'voice' ? '' : '#') + c.name)), icon('right', 'sm'));
+          h('span.grow', null, h('b', null, it.text || c.name), h('span.dim', null, (c.kind === 'voice' || c.kind === 'stage' ? '' : '#') + c.name)), icon('right', 'sm'));
       }))),
     h('div.modal-foot', null, h('button.btn.primary', { onclick: close }, 'Got it'))));
 }
@@ -877,7 +929,7 @@ export function guideView(s, navigate) {
     s.banner ? h('div.guide-banner', { style: { backgroundImage: `url(${fileUrl(s.banner)})` } }) : null,
     h('div.guide-body', null, h('div.welcome-icon', null, badge(s, 72)), h('h1', null, s.name), s.descr ? h('p.dim', null, s.descr) : null, w.descr ? h('p', null, w.descr) : null,
       w.items.length ? h('h3.sub-h', null, 'Start here') : null,
-      h('div.welcome-items', null, w.items.map(it => { const c = S.channels.get(it.ch); return c ? h('button.welcome-item', { onclick: () => navigate(`/s/${s.id}/${c.id}`) }, h('span.we', null, it.emoji ? emojiGlyph(it.emoji) : icon(KIND_ICON[c.kind] || 'hash')), h('span.grow', null, h('b', null, it.text || c.name), h('span.dim', null, (c.kind === 'voice' ? '' : '#') + c.name)), icon('right', 'sm')) : null; })),
+      h('div.welcome-items', null, w.items.map(it => { const c = S.channels.get(it.ch); return c ? h('button.welcome-item', { onclick: () => navigate(`/s/${s.id}/${c.id}`) }, h('span.we', null, it.emoji ? emojiGlyph(it.emoji) : icon(KIND_ICON[c.kind] || 'hash')), h('span.grow', null, h('b', null, it.text || c.name), h('span.dim', null, (c.kind === 'voice' || c.kind === 'stage' ? '' : '#') + c.name)), icon('right', 'sm')) : null; })),
       s.rules ? h('div', null, h('h3.sub-h', null, 'Rules'), h('div.rules-text.body', { html: render(s.rules) })) : null,
       s.events.length ? h('div', null, h('h3.sub-h', null, 'Coming up'), s.events.slice(0, 3).map(e => h('div.rank', null, h('span', null, e.name), h('span.dim', null, new Date(e.start).toLocaleString(undefined, { weekday: 'short', hour: 'numeric', minute: '2-digit' }))))) : null));
 }
