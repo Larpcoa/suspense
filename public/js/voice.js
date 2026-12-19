@@ -87,7 +87,7 @@ export function initVoice(socket) {
     let changed = false;
     for (const m of S.voice.values()) for (const p of m.values()) {
       if (!p.ghost) continue;
-      const can = !p.muted && !p.deaf && !p.suppress && !p.smute;
+      const can = !p.muted && !p.deaf && !p.suppress && !p.smute && (!(S.users[p.uid] && S.users[p.uid].bot) || !!p.playing);
       const on = can && Math.random() < (call.speaking.has(p.cid) ? 0.7 : 0.35);
       if (on !== call.speaking.has(p.cid)) { on ? call.speaking.add(p.cid) : call.speaking.delete(p.cid); changed = true; }
     }

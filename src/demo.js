@@ -550,6 +550,93 @@ export const demo = {
       JSON.stringify({ author: P.lux, body: 'q14 on the final is C. trust me, my cousin took it last year', att: [], at: now - 50 * M }), 'other', 'pretty sure this counts as a leaked answer');
     this.sql.exec("INSERT INTO reports (id,sid,by,kind,target,ch,snap,reason,note,state,handler,done) VALUES (?,?,?,?,?,?,?,?,?,'resolved',?,?)", at(now - 21 * H), sid, mila, 'user', nitro, null, null, 'scam', 'sent me a "gift" link in DMs', theo, now - 20 * H);
 
+    // ---------- apps, bots, webhooks and built-in tools ----------
+    this.ensureSystemApp();
+    const BOT = this.ensureDemoBot();
+    const sayApp = (ch, who, t, body, x = {}) => {
+      const id = at(t);
+      this.sql.exec('INSERT INTO messages (id,ch,author,body,kind,flags,embeds,comps,meta) VALUES (?,?,?,?,?,?,?,?,?)', id, ch, who, body, 'msg', x.flags || 0,
+        x.embeds ? JSON.stringify(x.embeds) : null, x.comps ? JSON.stringify(x.comps) : null, x.meta ? JSON.stringify(x.meta) : null);
+      this.sql.exec('UPDATE channels SET last=? WHERE id=? AND (last IS NULL OR last<?)', id, ch, id);
+      return id;
+    };
+    // Pomo, a study timer bot Theo added
+    this.sql.exec('INSERT INTO members (sid,uid,joined,onboarded) VALUES (?,?,?,1)', sid, BOT.bot, now - 26 * H);
+    const pomoRole = at(now - 26 * H);
+    this.sql.exec('INSERT INTO roles (id,sid,name,color,pos,perms,managed) VALUES (?,?,?,?,?,?,?)', pomoRole, sid, 'Pomo', '#e8556d', 1, 'view,send,embed,react,readHistory,connect,speak', BOT.id);
+    this.sql.exec('INSERT INTO mroles (sid,uid,rid) VALUES (?,?,?)', sid, BOT.bot, pomoRole);
+    this.sql.exec("INSERT OR REPLACE INTO installs (app,sid,uid,by,role,at) VALUES (?,?,'',?,?,?)", BOT.id, sid, theo, pomoRole, now - 26 * H);
+    audit(now - 26 * H, theo, 'app.add', BOT.bot, { name: 'Pomo', perms: ['view', 'send', 'embed'] });
+    // channels the tools use
+    const roles = chan('text', 'roles', 3.5, 'Grab your roles', catInfo);
+    const starboard = chan('text', 'starboard', 9.5, 'The best of Night Shift', catStudy);
+    const hub = chan('voice', '➕ Join to create', 11, '', catVoice);
+    const members = chan('voice', 'Members: 9', -1, '');
+    this.sql.exec('UPDATE channels SET ow=? WHERE id=?', JSON.stringify([{ t: 'role', id: sid, allow: 'view', deny: 'connect' }]), members);
+    const tool = (k, cfg) => this.sql.exec('INSERT OR REPLACE INTO tools (sid,k,cfg,on_) VALUES (?,?,?,1)', sid, k, JSON.stringify(cfg));
+    const owls = this.one("SELECT id FROM roles WHERE sid=? AND name='night owls'", sid).id;
+    const rats = this.one("SELECT id FROM roles WHERE sid=? AND name='lab rats'", sid).id;
+    const bio = role('bio', 0.5, '#22c55e', null, '', false, [P.nova]);
+    const phys = role('physics', 0.4, '#a855f7', null, '', false, [jun]);
+    const regular = role('regular', 0.6, '#f5a524', null, '', false, [mila, theo]);
+    tool('welcome', { ch: general, msg: 'Welcome {user}! Grab roles in <#' + roles + '> and say hi 👋', card: true, roles: [], dm: null, leave: false });
+    tool('leveling', { announce: 'here', msg: 'GG {user}, you reached level {level}!', noxp: [modlog], rewards: [{ level: 5, role: regular }] });
+    tool('starboard', { ch: starboard, emoji: '⭐', min: 3, self: false });
+    tool('logging', { ch: modlog, cats: { msgs: true, members: true, roles: true, channels: true, server: true, mod: true, voice: false } });
+    tool('economy', { name: 'beans', emoji: '☕', daily: 100, shop: [{ id: 'owl', name: 'night owls role', price: 500, role: owls, descr: 'Show off your 4am energy' }, { id: 'rat', name: 'lab rats role', price: 300, role: rats, descr: '' }, { id: 'coffee', name: 'Virtual coffee', price: 25, role: null, descr: 'Does nothing. Feels good.' }] });
+    tool('autoreply', { items: [{ trigger: 'good morning', match: 'contains', reply: 'morning {user} ☀️ final is tomorrow, don\'t panic', react: null }, { trigger: 'is the final', match: 'starts', reply: 'Room 204, 8am. Bring a real calculator.', react: '📍' }] });
+    tool('suggestions', { ch: null });
+    tool('voicehub', { hub, name: '{user}\'s room' });
+    tool('counters', { items: [{ ch: members, kind: 'humans', fmt: 'Members: {n}' }] });
+    tool('fun', {});
+    this.sql.exec("INSERT OR REPLACE INTO tags (sid,name,body,by,uses) VALUES (?,?,?,?,?), (?,?,?,?,?)", sid, 'rules', '1. No leaked answers\n2. Show your work\n3. Be nice at 4am', theo, 12, sid, 'formulas', '**PV = nRT** · **ΔG = ΔH − TΔS** · **k = Ae^(−Ea/RT)**', mila, 31);
+    for (const [u, lvl, xp, msgs] of [[mila, 9, 340, 812], [theo, 8, 120, 744], [jun, 6, 410, 506], [P.nova, 4, 90, 233], [uid, 1, 60, 14], [P.pia, 3, 210, 150], [P.ozzy, 2, 40, 77]])
+      this.sql.exec('INSERT OR REPLACE INTO xp (sid,uid,xp,lvl,last,msgs) VALUES (?,?,?,?,0,?)', sid, u, xp, lvl, msgs);
+    for (const [u, bal] of [[mila, 2140], [theo, 1310], [jun, 880], [P.nova, 420], [uid, 150]]) this.sql.exec('INSERT OR REPLACE INTO wallet (sid,uid,bal) VALUES (?,?,?)', sid, u, bal);
+    // #roles: a button role menu and the ticket button
+    const panelId = at(now - 25 * H);
+    const prole = [{ role: bio, emoji: '🧬', label: 'Bio' }, { role: phys, emoji: '🧲', label: 'Physics' }, { role: rats, emoji: '🧪', label: 'Lab rats' }];
+    const pview = this.panelView({ id: panelId, mode: 'buttons', title: 'What else are you cramming?', descr: 'Click to add or remove. You\'ll get pinged for study sessions in that subject.', roles: JSON.stringify(prole), single: 0 });
+    const pmid = sayApp(roles, 'suspensebot', now - 25 * H, '', { embeds: pview.embeds, comps: pview.comps, meta: { app: 'suspense' } });
+    this.sql.exec('INSERT INTO panels (id,sid,ch,mid,mode,title,descr,roles,single) VALUES (?,?,?,?,?,?,?,?,0)', panelId, sid, roles, pmid, 'buttons', 'What else are you cramming?', 'Click to add or remove.', JSON.stringify(prole));
+    tool('tickets', { cat: null, staff: [modsRole], log: modlog, msg: 'Something wrong? Open a ticket and the mods will help you privately.', n: 3 });
+    sayApp(roles, 'suspensebot', now - 25 * H + 1000, '', { meta: { app: 'suspense' }, embeds: [{ type: 'rich', title: 'Need a mod?', desc: 'Something wrong? Open a ticket and the mods will help you privately.', color: '#5b8def' }],
+      comps: [{ type: 'row', items: [{ type: 'button', style: 'primary', label: 'Open a ticket', emoji: '🎫', id: 'tk:open' }] }] });
+    // a webhook that posts the study calendar
+    const hookId = 'w' + at(now - 24 * H).slice(1);
+    this.sql.exec('INSERT INTO webhooks (id,sid,ch,name,avatar,token,by,created) VALUES (?,?,?,?,?,?,?,?)', hookId, sid, announce, 'Study Calendar', null, crypto.randomUUID().replace(/-/g, ''), theo, now - 24 * H);
+    sayApp(announce, hookId, now - 3 * H, '', { meta: { as: { name: 'Study Calendar', avatar: null, hook: true } }, embeds: [{ type: 'rich', title: '📅 Tomorrow', color: '#34c06b', fields: [{ name: 'Chem final', value: '8:00 am · Room 204', inline: true }, { name: '4am quiz', value: 'Study room · voice', inline: true }], footer: { text: 'Posted automatically' } }] });
+    // #general: the tools in action
+    const welcomeNova = sayApp(general, 'suspensebot', now - 20 * H, `Welcome <@${P.nova}>! Grab roles in <#${roles}> and say hi 👋`, { meta: { app: 'suspense' }, embeds: [{ type: 'rich', card: 'welcome', data: { uid: P.nova, n: 5, sid } }] });
+    react(welcomeNova, '👋', [mila, theo]);
+    sayApp(general, 'suspensebot', now - 44 * M, '', { meta: { app: 'suspense', iact: { name: '/rank', uid: mila } }, embeds: [{ type: 'rich', card: 'rank', data: { uid: mila, level: 9, xp: 340, need: 5 * 81 + 450 + 100, rank: 1, msgs: 812 } }] });
+    say(general, jun, now - 43 * M, 'mila has no life confirmed');
+    sayApp(general, 'suspensebot', now - 42 * M, `GG <@${jun}>, you reached level 6!`, { meta: { app: 'suspense' } });
+    const tv = sayApp(general, 'suspensebot', now - 38 * M, '', { meta: { app: 'suspense', iact: { name: '/trivia', uid: theo } }, embeds: [{ type: 'rich', title: 'What is the pH of pure water?', color: '#34c06b', desc: 'Correct · ☕ +25' }],
+      comps: [{ type: 'row', items: ['7', '0', '14', '5'].map((t, i) => ({ type: 'button', style: i === 0 ? 'success' : 'secondary', label: t, id: 'tv:x:' + i, disabled: true })) }] });
+    react(tv, '🧠', [mila]);
+    const gid = at(now - 36 * M);
+    this.sql.exec('INSERT INTO giveaways (id,sid,ch,prize,winners,ends,host,role) VALUES (?,?,?,?,?,?,?,NULL)', gid, sid, general, 'Theo\'s annotated ch. 9 notes', 1, now + 20 * H, theo);
+    for (const u of [mila, jun, P.nova, P.pia]) this.sql.exec('INSERT INTO gentries (gid,uid) VALUES (?,?)', gid, u);
+    const gv = this.gwView(gid);
+    const gmid = sayApp(general, 'suspensebot', now - 36 * M, '', { meta: { app: 'suspense', iact: { name: '/giveaway', uid: theo } }, embeds: gv.embeds, comps: gv.comps });
+    this.sql.exec('UPDATE giveaways SET mid=? WHERE id=?', gmid, gid);
+    this.armAlarm();
+    const sg = { uid: jun, text: 'Can we get a #memes channel so general stops being 60% memes', up: [mila, P.nova, P.ozzy], down: [theo], state: null };
+    const sgid = sayApp(general, 'suspensebot', now - 30 * M, '', { meta: { app: 'suspense', iact: { name: '/suggest', uid: jun } }, ...this.suggestView(sg) });
+    this.sql.exec('INSERT INTO tstate (id,kind,data,at) VALUES (?,?,?,?)', sgid, 'sugg', JSON.stringify(sg), now - 30 * M);
+    const focusEnds = now + 14 * M;
+    sayApp(general, BOT.bot, now - 11 * M, '', { meta: { app: BOT.id, iact: { name: '/focus', uid: theo } }, embeds: [{ type: 'rich', author: { name: 'Focus session' }, title: '25 minutes · kinetics', desc: `Ends <t:${Math.floor(focusEnds / 1000)}:R>. Phones face down.`, color: '#e8556d', footer: { text: '3 people focusing' } }],
+      comps: [{ type: 'row', items: [{ type: 'button', style: 'primary', label: 'Join · 3', emoji: '🍅', id: 'pomo:join' }, { type: 'button', style: 'secondary', label: 'Quiz me', id: 'pomo:quiz' }] }] });
+    // #starboard
+    const starred = say(general, P.ozzy, now - 7 * H, 'my calculator just said "MATH ERROR" which honestly is the most relatable thing it\'s ever done');
+    react(starred, '⭐', [mila, theo, jun, P.nova]);
+    react(starred, '😂', [mila, P.pia]);
+    const sp = sayApp(starboard, 'suspensebot', now - 6 * H, `⭐ **4** <#${general}>`, { meta: { app: 'suspense' }, embeds: [{ type: 'rich', card: 'star', data: { uid: P.ozzy, body: 'my calculator just said "MATH ERROR" which honestly is the most relatable thing it\'s ever done', image: null, ch: general, sid, mid: starred, at: now - 7 * H } }] });
+    this.sql.exec('INSERT OR REPLACE INTO stars (mid,sid,post,n) VALUES (?,?,?,4)', starred, sid, sp);
+    // a log entry
+    sayApp(modlog, 'suspensebot', now - 2 * H, '', { flags: F_SILENT, meta: { app: 'suspense' }, embeds: [{ type: 'rich', title: 'Message edited', desc: `<@${jun}> in <#${general}>`, color: '#5b8def', fields: [{ name: 'Before', value: 'the rate constant has units of M/s always' }, { name: 'After', value: 'the rate constant\'s units depend on the order' }], ts: now - 2 * H }] });
+
     // a saved message whose reminder pops 90 seconds in
     this.sql.exec('INSERT OR REPLACE INTO saved (uid,mid,at,remind,fired) VALUES (?,?,?,?,0)', uid, plan, now, now + 90000);
     this.armAlarm();
@@ -587,6 +674,53 @@ export const demo = {
       for (const [who, body] of d.chat) { last = at(t); t += 4 * 60000; this.sql.exec('INSERT INTO messages (id,ch,author,body,flags) VALUES (?,?,?,?,0)', last, gen, who, body); }
       this.sql.exec('UPDATE channels SET last=? WHERE id=?', last, gen);
     }
+  },
+
+  // Pomo: a demo app whose interactions are answered here instead of over the gateway
+  ensureDemoBot() {
+    const id = 'demoapppomo', bot = 'demobotpomo';
+    if (!this.one('SELECT 1 AS x FROM users WHERE id=?', bot)) {
+      let name = 'pomo';
+      if (this.one('SELECT 1 AS x FROM users WHERE name=?', name)) name = 'pomo_' + Math.floor(Math.random() * 9000 + 1000);
+      this.sql.exec("INSERT INTO users (id,name,display,pass,salt,color,created,bot,demo,presence,bio) VALUES (?,?,?,'','',?,?,1,1,'online',?)", bot, name, 'Pomo', '#e8556d', Date.now(), 'Focus timer and flashcards. /focus, /quiz');
+    }
+    if (!this.one('SELECT 1 AS x FROM apps WHERE id=?', id)) {
+      this.sql.exec("INSERT INTO apps (id,owner,name,descr,bot,secret,public,intents,created,tags) VALUES (?,?,?,?,?,?,1,'',?,?)", id, bot, 'Pomo', 'Focus sessions with friends, chemistry flashcards and quick quizzes.', bot, crypto.randomUUID(), Date.now(), JSON.stringify(['study', 'timer']));
+      const cmd = (n, type, desc, opts) => this.sql.exec('INSERT INTO commands (id,app,sid,type,name,descr,opts,perm,dm) VALUES (?,?,NULL,?,?,?,?,NULL,1)', id + n.replace(/\W/g, '').slice(0, 6), id, type, n, desc, JSON.stringify(opts || []));
+      cmd('focus', 1, 'Starts a focus session', [{ name: 'minutes', desc: 'how long', type: 'int', required: true, choices: [15, 25, 45, 60].map(v => ({ name: v + ' min', value: v })) }, { name: 'topic', desc: 'what you\'re studying', type: 'string', required: false }]);
+      cmd('quiz', 1, 'A quick chem flashcard', [{ name: 'chapter', desc: 'which chapter', type: 'string', required: false, choices: [{ name: 'Kinetics', value: 'kin' }, { name: 'Equilibrium', value: 'eq' }, { name: 'Gases', value: 'gas' }] }]);
+      cmd('Study buddy', 2, '', []);
+      cmd('Make flashcard', 3, '', []);
+    }
+    return { id, bot };
+  },
+  demoBotInteraction(ia, me) {
+    const CARDS = { kin: [['Units of k for a 2nd-order reaction?', 'M⁻¹·s⁻¹'], ['What does a catalyst lower?', 'Activation energy']], eq: [['Adding product shifts equilibrium which way?', 'Left, toward reactants'], ['K > 1 means?', 'Products are favored']], gas: [['Volume of 1 mol of ideal gas at STP?', '22.4 L'], ['Which law is P₁V₁ = P₂V₂?', 'Boyle\'s law']] };
+    const d = ia.data;
+    const deck = (k) => { const all = k ? CARDS[k] : Object.values(CARDS).flat(); return all[Math.floor(Math.random() * all.length)]; };
+    const card = (q, a, eph) => ({ type: 'message', ephemeral: eph, embeds: [{ type: 'rich', author: { name: 'Flashcard' }, title: q, color: '#e8556d' }], components: [{ type: 'row', items: [{ type: 'button', style: 'secondary', label: 'Show answer', id: 'pomo:ans:' + encodeURIComponent(a).slice(0, 80) }] }] });
+    if (ia.kind === 'command') {
+      if (d.name === 'focus') {
+        const mins = +d.options.minutes || 25, ends = Date.now() + mins * 60000;
+        return { type: 'message', embeds: [{ type: 'rich', author: { name: 'Focus session' }, title: `${mins} minutes${d.options.topic ? ' · ' + String(d.options.topic).slice(0, 60) : ''}`, desc: `Ends <t:${Math.floor(ends / 1000)}:R>. Phones face down.`, color: '#e8556d', footer: { text: '1 person focusing' } }],
+          components: [{ type: 'row', items: [{ type: 'button', style: 'primary', label: 'Join · 1', emoji: '🍅', id: 'pomo:join' }, { type: 'button', style: 'secondary', label: 'Quiz me', id: 'pomo:quiz' }] }] };
+      }
+      if (d.name === 'quiz') { const [q, a] = deck(d.options.chapter); return card(q, a, false); }
+      if (d.name === 'Study buddy') return { type: 'message', body: `📚 <@${ia.user.id}> and <@${d.target}> are study buddies now. Hold each other accountable.` };
+      if (d.name === 'Make flashcard') { const t = String((d.message && d.message.body) || '').slice(0, 200); return t ? card(t, 'Write the answer on a real card. That\'s the trick.', true) : { type: 'message', ephemeral: true, body: 'Nothing to turn into a card.' }; }
+    }
+    if (ia.kind === 'component') {
+      if (d.id === 'pomo:quiz') { const [q, a] = deck(); return card(q, a, true); }
+      if (d.id.startsWith('pomo:ans:')) return { type: 'message', ephemeral: true, body: '**' + decodeURIComponent(d.id.slice(9)) + '**' };
+      if (d.id === 'pomo:join') {
+        const m = ia.message;
+        const e = m && m.embeds && m.embeds[0];
+        const n = e ? parseInt((((e.footer || {}).text || '').match(/\d+/) || ['0'])[0], 10) + 1 : 1;
+        if (!e) return { type: 'message', ephemeral: true, body: 'You\'re in 🍅' };
+        return { type: 'update', embeds: [{ ...e, footer: { text: `${n} people focusing` } }], components: [{ type: 'row', items: [{ type: 'button', style: 'primary', label: `Join · ${n}`, emoji: '🍅', id: 'pomo:join' }, { type: 'button', style: 'secondary', label: 'Quiz me', id: 'pomo:quiz' }] }] };
+      }
+    }
+    return { type: 'message', ephemeral: true, body: 'Pomo is focusing. Try /focus or /quiz.' };
   },
 
   isDemo(uid) {

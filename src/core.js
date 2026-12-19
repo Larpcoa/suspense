@@ -14,6 +14,9 @@ import { servers, migrateServers } from './servers.js';
 import { voice, migrateVoice } from './voice.js';
 import { profile, migrateProfile } from './profile.js';
 import { installMod, migrateMod } from './mod.js';
+import { installBots, migrateBots } from './bots.js';
+import { installTools, migrateTools } from './tools.js';
+import { installPrivacy, migratePrivacy } from './privacy.js';
 import { features } from './features.js';
 export { newId };
 
@@ -24,6 +27,7 @@ export class Core {
     this.sql = ctx.storage.sql;
     this.rate = new Map();
     this.migrate();
+    this.ensureSystemApp();
   }
 
   migrate() {
@@ -61,6 +65,9 @@ export class Core {
     migrateVoice(this.sql, addCol);
     migrateProfile(this.sql, addCol);
     migrateMod(this.sql, addCol);
+    migrateBots(this.sql, addCol);
+    migrateTools(this.sql);
+    migratePrivacy(this.sql, addCol);
     addCol('messages', 'flags INTEGER NOT NULL DEFAULT 0');
     addCol('messages', 'embeds TEXT');
     addCol('messages', 'poll TEXT');
@@ -674,3 +681,6 @@ export class Core {
 Core.prototype.coreUpdateMe = Core.prototype.updateMe;
 Object.assign(Core.prototype, features, demo, servers, voice, profile);
 installMod(Core.prototype);
+installBots(Core.prototype);
+installTools(Core.prototype);
+installPrivacy(Core.prototype);

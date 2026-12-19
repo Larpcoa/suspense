@@ -86,13 +86,13 @@ Every item from the feature list, grouped into batches. `[x]` shipped, `[ ]` to 
 - [x] 2FA for mods (TOTP + backup codes, per-server requirement)
 
 ## Batch 6: developer platform + built-in bot features
-- [ ] Bot accounts, OAuth invite with permissions
-- [ ] Slash/user/message commands, autocomplete
-- [ ] Buttons, select menus, modals, rich embeds, components
-- [ ] Webhooks
-- [ ] Gateway events + intents, rate limits
-- [ ] Bot voice
-- [ ] Built-in: join-to-create voice, leveling, welcome cards, reaction/button roles, tickets, giveaways, starboard, reminders, birthdays, logging, counters, AFK, tags/auto-responders, economy, trivia/games, translate, TTS
+- [x] Bot accounts, OAuth invite with permissions
+- [x] Slash/user/message commands, autocomplete
+- [x] Buttons, select menus, modals, rich embeds, components
+- [x] Webhooks
+- [x] Gateway events + intents, rate limits
+- [x] Bot voice
+- [x] Built-in: join-to-create voice, leveling, welcome cards, reaction/button roles, tickets, giveaways, starboard, reminders, birthdays, logging, counters, AFK, tags/auto-responders, economy, trivia/games, translate, TTS
 
 ## Batch 7: privacy + encryption
 - [ ] End-to-end encryption (MLS) for DMs, groups and servers

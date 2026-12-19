@@ -7,6 +7,7 @@ import { call, switchMic, switchSpeaker, getMicLevel, keyLabel, pttKey, refreshI
 import * as PF from './profile.js';
 import * as LK from './look.js';
 import * as MOD from './mod.js';
+import * as AP from './apps.js';
 
 const COLORS = ['#c2410c', '#0f766e', '#4d7c0f', '#1d4ed8', '#9333ea', '#be123c', '#a16207', '#0e7490', '#7c2d12', '#15803d', '#6d28d9', '#b45309'];
 
@@ -123,14 +124,14 @@ export function userSettings(start = 'profile') {
     const draw = () => {
       stopTest();
       if (!nav.childElementCount) {
-        for (const [k, label] of [['profile', 'Profile'], ['account', 'Account'], ['connections', 'Connections'], ['privacy', 'Privacy & safety'], ['notify', 'Notifications'], ['voice', 'Voice & video'], ['look', 'Appearance'], ['a11y', 'Accessibility'], ['keys', 'Keybinds'], ['advanced', 'Advanced']]) {
+        for (const [k, label] of [['profile', 'Profile'], ['account', 'Account'], ['connections', 'Connections'], ['privacy', 'Privacy & safety'], ['notify', 'Notifications'], ['voice', 'Voice & video'], ['look', 'Appearance'], ['a11y', 'Accessibility'], ['keys', 'Keybinds'], ['dev', 'Developer'], ['advanced', 'Advanced']]) {
           nav.append(h('button', { dataset: { tab: k }, onclick: () => { tab = k; draw(); } }, label));
         }
         nav.append(h('button.danger', { onclick: logout }, 'Log out'));
       }
       nav.querySelectorAll('[data-tab]').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
       clear(pane);
-      const inner = { profile, voice, look, account, privacy, notify, advanced, connections: PF.connectionsPane, a11y: LK.a11yPane, keys: LK.keysPane }[tab]();
+      const inner = { profile, voice, look, account, privacy, notify, advanced, connections: PF.connectionsPane, a11y: LK.a11yPane, keys: LK.keysPane, dev: AP.developerPane }[tab]();
       inner.classList.add('view-enter');
       pane.append(inner);
     };

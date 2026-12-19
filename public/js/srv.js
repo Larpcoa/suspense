@@ -11,6 +11,8 @@ import { PERMS, LABEL, CHANNEL_PERMS, parse } from './perms.js';
 import { render } from './markdown.js';
 import { playSoundLocal } from './voice.js';
 import * as MOD from './mod.js';
+import * as AP from './apps.js';
+import * as TL from './tools.js';
 
 export const KIND_ICON = { text: 'hash', news: 'megaphone', forum: 'forum', media: 'image', voice: 'voice', stage: 'stage', category: 'folder', thread: 'thread' };
 const KIND_NAME = { text: 'Text', news: 'Announce', forum: 'Forum', media: 'Media', voice: 'Voice', stage: 'Stage' };
@@ -288,6 +290,8 @@ export function serverSettings(s0, navigate, start = 'overview') {
     if (P.has('manageRoles') || P.has('kick') || P.has('ban') || P.has('timeout') || P.has('manageNicks')) tabs.push(['members', 'Members']);
     if (P.has('manageServer')) tabs.push(['invites', 'Invites'], ['rules', 'Rules & onboarding'], ['template', 'Template']);
     if (P.has('viewInsights')) tabs.push(['insights', 'Insights']);
+    if (P.has('manageServer')) tabs.push('-', ['tools', 'Tools'], ['integrations', 'Integrations']);
+    else if (P.has('manageWebhooks')) tabs.push('-', ['integrations', 'Integrations']);
     const mod = ['kick', 'ban', 'timeout', 'manageMessages'].some(x => P.has(x));
     if (P.has('manageServer') || mod || P.has('viewAudit')) tabs.push('-');
     if (P.has('manageServer')) tabs.push(['safety', 'Safety'], ['automod', 'AutoMod']);
@@ -298,6 +302,7 @@ export function serverSettings(s0, navigate, start = 'overview') {
     const shell = settingsShell(close, tabs, start, {
       overview: () => overviewPane(s), roles: () => rolesPane(s), emoji: () => emojiPane(s), sounds: () => soundsPane(s), members: () => membersPane(s),
       invites: () => invitesPane(s), rules: () => rulesPane(s), template: () => templatePane(s), insights: () => insightsPane(s),
+      tools: () => TL.toolsPane(s), integrations: () => AP.integrationsPane(s),
       safety: () => MOD.safetyPane(s), automod: () => MOD.automodPane(s), reports: () => MOD.reportsPane(s), bans: () => MOD.bansPane(s), audit: () => MOD.auditPane(s),
     });
     return shell.el;
@@ -887,7 +892,7 @@ export function discoverView(navigate) {
     } catch (x) { clear(grid); grid.append(h('p.err', null, x.message)); }
   };
   q.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(load, 250); });
-  wrap.append(h('div.disc-head', null, h('h1', null, 'Explore'), q), grid);
+  wrap.append(h('div.disc-head', null, h('h1', null, 'Explore'), h('div.disc-search', null, q, h('button.btn', { onclick: () => AP.directoryModal() }, icon('bot', 'sm'), 'Apps'))), grid);
   load();
   return wrap;
 }

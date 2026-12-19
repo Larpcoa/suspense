@@ -17,6 +17,7 @@ import { plateClass } from './cosmetics.js';
 import { activityLine, rememberAccount, accountsMenu } from './profile.js';
 import * as LK from './look.js';
 import * as MOD from './mod.js';
+import * as AP from './apps.js';
 
 let sock;
 let els = {};
@@ -37,6 +38,7 @@ function parseRoute() {
   if (p[0] === 's' && p[1]) return { view: 'server', sid: p[1], ch: p[2] || null, mid: p[3] || null };
   if (p[0] === 'requests') return { view: 'requests' };
   if (p[0] === 'explore') return { view: 'explore' };
+  if (p[0] === 'install' && p[1]) return { view: 'install', id: p[1] };
   if (p[0] === 'template' && p[1]) return { view: 'template', code: p[1] };
   return { view: 'home' };
 }
@@ -54,6 +56,7 @@ function lastChannel(sid) {
 let pendingFocus = null;
 function route() {
   const r = parseRoute();
+  if (r.view === 'install') { history.replaceState(null, '', '/'); AP.installModal(r.id); return route(); }
   if (r.view === 'server') {
     if (!S.servers.has(r.sid)) return navigate('/', true);
     const ch = r.ch === 'guide' ? 'guide' : r.ch && S.channels.get(r.ch) && S.channels.get(r.ch).sid === r.sid && S.channels.get(r.ch).kind !== 'category' ? r.ch : lastChannel(r.sid);
@@ -102,8 +105,8 @@ export function startApp(socket) {
   on('presence', () => { renderMembers(); renderSideLists(); });
   on('members', () => renderMembers());
   on('users', () => { renderMembers(); renderSideLists(); renderMe(); renderHead(); });
-  on('voice', () => { renderSideLists(); renderStageMaybe(); });
-  on('call', () => { renderRail(); renderSideLists(); renderCallPanel(); renderMe(); renderStageMaybe(); });
+  on('voice', () => { renderSideLists(); renderStageMaybe(); AP.syncBotAudio(call.ch); });
+  on('call', () => { renderRail(); renderSideLists(); renderCallPanel(); renderMe(); renderStageMaybe(); AP.syncBotAudio(call.ch); });
   on('speaking', () => updateSpeaking());
   on('ptt', () => { updateSpeaking(); const ph = document.querySelector('.ptt-hint'); if (ph) ph.classList.toggle('down', call.pttDown); });
   on('act', () => renderStageMaybe());
@@ -136,6 +139,7 @@ export function startApp(socket) {
         : rel === 'out' ? { label: 'Cancel request', icon: 'x', run: () => api('DELETE', '/friends/' + uid) }
         : rel !== 'block' ? { label: rel === 'in' ? 'Accept friend request' : 'Add friend', icon: 'userPlus', run: () => api('POST', '/friends', { uid }).then(r => toast(r.state === 'friend' ? 'You\'re now friends' : 'Request sent')).catch(x => toast(x.message, true)) } : null,
       rel === 'block' ? { label: 'Unblock', icon: 'block', run: () => api('DELETE', '/blocks/' + uid) } : { label: 'Block', icon: 'block', danger: true, run: () => blockUser(uid) },
+      S.route.ch ? AP.appMenuItems(S.route.ch, 2, uid, more) : null,
       { label: 'Report', icon: 'flag', danger: true, run: () => MOD.reportModal({ kind: 'user', target: uid, sid: S.route.sid && S.servers.get(S.route.sid) && S.servers.get(S.route.sid).members.includes(uid) ? S.route.sid : null }) },
       ...(S.route.sid && MOD.memberModItems(S.route.sid, uid).length ? ['-', ...MOD.memberModItems(S.route.sid, uid)] : []),
       '-',
@@ -864,7 +868,7 @@ function renderMembers() {
     const top = s ? rolesOf(s, id).find(r => r.icon) : null;
     const el = h('button.member' + (offline ? '.offline' : '') + plateClass(u), { onclick: () => profileCard(el, id, 'left-start') },
       avatar(id, 32, { status: true, ring: 'var(--bg-side)' }),
-      h('span.who', null, h('b', null, h('span.nm', { style: nameStyle(s ? s.id : null, id) }, displayName(id)), top ? h('span.ricon', { title: top.name }, emojiGlyph(top.icon)) : null, owner === id ? icon('crown', 'crown') : null),
+      h('span.who', null, h('b', null, h('span.nm', { style: nameStyle(s ? s.id : null, id) }, displayName(id)), top ? h('span.ricon', { title: top.name }, emojiGlyph(top.icon)) : null, u.bot ? h('span.app-tag', null, 'APP') : null, owner === id ? icon('crown', 'crown') : null),
         vc ? h('span', { style: { color: 'var(--ok)' } }, 'In voice') : u.act ? activityLine(u) : (u.status || u.semoji) ? statusLine(id) : null));
     return el;
   };

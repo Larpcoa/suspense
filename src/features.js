@@ -355,7 +355,8 @@ export const features = {
       const rq = rtags.map(() => ' OR body LIKE ?').join('');
       for (const c of s.channels) {
       if (c.kind === 'voice' || c.kind === 'stage' || c.kind === 'category' || !c.last || (reads[c.id] && reads[c.id] >= c.last)) continue;
-      const n = this.one(`SELECT COUNT(*) AS n FROM messages WHERE ch=? AND id>? AND author<>? AND (body LIKE ?${rq} OR (flags & ${F_EVERYONE})<>0)`, c.id, reads[c.id] || '', uid, tag, ...rtags).n;
+      const rq2 = rtags.map(() => " OR (body || ' ' || IFNULL(ment,'')) LIKE ?").join('');
+      const n = this.one(`SELECT COUNT(*) AS n FROM messages WHERE ch=? AND id>? AND author<>? AND ((body || ' ' || IFNULL(ment,'')) LIKE ?${rq2} OR (flags & ${F_EVERYONE})<>0)`, c.id, reads[c.id] || '', uid, tag, ...rtags).n;
       if (n) mentions[c.id] = n;
       }
     }
@@ -483,6 +484,7 @@ export const features = {
       if (f && typeof f === 'object') {
         if (f.spoiler) meta.spoiler = true;
         if (f.alt) meta.alt = String(f.alt).slice(0, 1000);
+        if (f.once && this.markOnce) { meta.once = true; this.markOnce(meta.id); }
       }
       att.push({ type: 'file', ...meta });
     }
@@ -501,13 +503,15 @@ export const features = {
       const hours = [1, 4, 8, 24, 72, 168, 336].includes(+b.poll.hours) ? +b.poll.hours : 24;
       poll = { q, a, end: Date.now() + hours * 3600000, multi: !!b.poll.multi };
     }
-    if (!body && !att.length && !poll && !opts.fwd) bad('Message is empty');
+    const sealed = this.sealFor && !opts.system && !opts.internal ? this.sealFor(me, ch, b) : { e2e: null, ment: null, expires: ch.ttl ? Date.now() + ch.ttl * 1000 : null };
+    if (sealed.e2e) { body = ''; }
+    if (!body && !att.length && !poll && !opts.fwd && !sealed.e2e) bad('Message is empty');
     if (b.silent) flags |= F_SILENT;
     if (b.noping) flags |= F_NOPING;
     if (b.noembed) flags |= F_NOEMBED;
     if (b.tts && body.trim()) flags |= 64;
     if (opts.extraFlags) flags |= opts.extraFlags;
-    if (b.voice && att.length === 1 && att[0].mime && att[0].mime.startsWith('audio/')) flags |= F_VOICE;
+    if (b.voice && att.length === 1 && att[0].mime && (att[0].mime.startsWith('audio/') || sealed.e2e)) flags |= F_VOICE;
     if (/@(everyone|here)\b/.test(body) && this.canMentionEveryone(me.id, ch)) flags |= F_EVERYONE;
     let reply = null;
     if (b.reply) {
@@ -515,8 +519,9 @@ export const features = {
       if (r) reply = r.id;
     }
     const id = newId();
-    this.sql.exec('INSERT INTO messages (id,ch,author,body,reply,att,flags,poll,fwd) VALUES (?,?,?,?,?,?,?,?,?)',
-      id, chId, me.id, body, reply, att.length ? JSON.stringify(att) : null, flags, poll ? JSON.stringify(poll) : null, opts.fwd ? JSON.stringify(opts.fwd) : null);
+    this.sql.exec('INSERT INTO messages (id,ch,author,body,reply,att,flags,poll,fwd,e2e,ment,expires) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
+      id, chId, me.id, body, reply, att.length ? JSON.stringify(att) : null, flags, poll ? JSON.stringify(poll) : null, opts.fwd ? JSON.stringify(opts.fwd) : null, sealed.e2e, sealed.ment, sealed.expires);
+    if (sealed.expires && this.armAlarm) this.armAlarm();
     this.sql.exec('UPDATE channels SET last=? WHERE id=?', id, chId);
     this.sql.exec('INSERT INTO reads (uid,ch,last) VALUES (?,?,?) ON CONFLICT(uid,ch) DO UPDATE SET last=excluded.last', me.id, chId, id);
     const out = this.msgOut(this.one('SELECT * FROM messages WHERE id=?', id));
@@ -784,7 +789,7 @@ export const features = {
     const before = url.searchParams.get('before') || 'zzzzzzzzzzzz';
     const rtags = this.one("SELECT name FROM sqlite_master WHERE name='mroles'") ? this.all('SELECT rid FROM mroles WHERE uid=?', me.id).map(r => `%<@&${r.rid}>%`) : [];
     const rows = this.all(`SELECT * FROM messages WHERE ch IN (${chans.map(() => '?').join(',')}) AND id<? AND author<>? AND kind='msg'
-      AND (body LIKE ?${rtags.map(() => ' OR body LIKE ?').join('')} OR (flags & ${F_EVERYONE})<>0 OR ((flags & ${F_NOPING})=0 AND reply IN (SELECT id FROM messages WHERE author=?)))
+      AND ((body || ' ' || IFNULL(ment,'')) LIKE ?${rtags.map(() => " OR (body || ' ' || IFNULL(ment,'')) LIKE ?").join('')} OR (flags & ${F_EVERYONE})<>0 OR ((flags & ${F_NOPING})=0 AND reply IN (SELECT id FROM messages WHERE author=?)))
       ORDER BY id DESC LIMIT 30`, ...chans, before, me.id, `%<@${me.id}>%`, ...rtags, me.id);
     const messages = rows.map(m => this.msgOut(m));
     return json({ messages, users: this.usersFor(messages), more: rows.length === 30 });

@@ -10,6 +10,7 @@ import { pinsPanel, placeLabel, jumpTo, msgPreview } from './panels.js';
 import { blockUser, groupIcon } from './social.js';
 import { navigate } from './app.js';
 import * as MOD from './mod.js';
+import * as AP from './apps.js';
 
 const GROUP_MS = 7 * 60 * 1000;
 const drafts = new Map();
@@ -77,8 +78,8 @@ export function chatView(chId, opts = {}) {
   }
 
   function grouped(prev, m) {
-    if (!prev || prev.kind !== 'msg' || m.kind !== 'msg' || m.reply || m.fwd || prev.fwd) return false;
-    if (prev.author !== m.author) return false;
+    if (!prev || prev.kind !== 'msg' || m.kind !== 'msg' || m.reply || m.fwd || prev.fwd || m.iact || m.ephemeral || prev.ephemeral) return false;
+    if (prev.author !== m.author || (m.as || {}).name !== (prev.as || {}).name) return false;
     const a = prev.nonce ? Date.now() : idTime(prev.id), b = m.nonce ? Date.now() : idTime(m.id);
     return b - a < GROUP_MS && sameDay(a, b);
   }
@@ -166,24 +167,26 @@ export function chatView(chId, opts = {}) {
     }
     const mine = m.author === S.me.id;
     const u = user(m.author);
-    const el = h('div.msg' + (compact ? '' : '.head') + (m.reply && !compact ? '.has-reply' : '') + (m.nonce ? '.pending' : '') + (mentionsMe(m) ? '.mention' : ''), { dataset: { id: m.id || '' } });
+    const el = h('div.msg' + (compact ? '' : '.head') + ((m.reply || m.iact) && !compact ? '.has-reply' : '') + (m.nonce ? '.pending' : '') + (m.ephemeral ? '.eph' : '') + (mentionsMe(m) ? '.mention' : ''), { dataset: { id: m.id || '' } });
     const content = h('div.content', { style: { minWidth: 0 } });
     const silent = (m.flags & F_SILENT) ? h('span.flag-ic', { title: 'Silent message' }, icon('bellOff', 'sm')) : null;
     if (compact) {
       el.append(h('div.gutter', null, h('span.stamp', { title: fullDate(t) }, timeOf(t))));
     } else {
-      const av = avatar(m.author, 40);
-      av.onclick = () => profileCard(av, m.author);
+      const av = m.as ? AP.asAvatar(m, 40) : avatar(m.author, 40);
+      if (!m.as) av.onclick = () => profileCard(av, m.author);
       el.append(h('div.gutter', null, av));
       if (m.reply) content.append(replyRef(m.reply));
+      else if (m.iact) content.append(AP.iactLine(m));
       content.append(h('div.msg-meta', null,
-        h('span.author', { style: nameStyle(server ? sid : null, m.author, { color: true }), onclick: (e) => profileCard(e.currentTarget, m.author) }, displayName(m.author, sid)),
-        roleIcon(m.author), userTag(m.author),
+        m.as ? h('span.author', null, m.as.name) : h('span.author', { style: nameStyle(server ? sid : null, m.author, { color: true }), onclick: (e) => profileCard(e.currentTarget, m.author) }, displayName(m.author, sid)),
+        AP.appTag(m), m.as ? null : roleIcon(m.author), m.as ? null : userTag(m.author),
         h('time', { title: fullDate(t) }, stampOf(t)), silent,
         (m.flags & 32) ? h('span.pub-chip', { title: 'Published to followers' }, icon('megaphone', 'sm')) : null));
     }
     if (m.fwd) content.append(fwdEl(m));
-    content.append(bodyEl(m));
+    if (m.loading) content.append(AP.loadingEl(m));
+    else content.append(bodyEl(m));
     if (m.att && m.att.length) {
       const atts = attsEl(m.att, m);
       if (m.att.some(a => a.type === 'gif' || (a.mime && /^(image|video)\//.test(a.mime))) && blurMedia(m)) {
@@ -194,6 +197,8 @@ export function chatView(chId, opts = {}) {
     }
     if (m.poll) content.append(pollEl(m));
     if (m.embeds && m.embeds.length && !(m.flags & F_NOEMBED)) content.append(embedsEl(m));
+    if (m.comps && m.comps.length) content.append(AP.compsEl(m, wireBody));
+    if (m.ephemeral) content.append(AP.ephemeralBar(m));
     if (m.thread) content.append(threadChip(m.thread));
     if (m.reactions && m.reactions.length) content.append(reactsEl(m));
     el.append(content);
@@ -202,7 +207,7 @@ export function chatView(chId, opts = {}) {
       content.prepend(h('div.spam-bar', null, icon('alert', 'sm'), h('span', null, 'Possible spam from someone you don\'t know'),
         h('button.btn.small', { onclick: () => el.classList.remove('spam-hid') }, 'Show')));
     }
-    if (!m.nonce) {
+    if (!m.nonce && !m.ephemeral) {
       el.append(toolsEl(m, mine));
       el.addEventListener('contextmenu', (e) => {
         if (e.target.closest('a, video, audio, input, textarea')) return;
@@ -339,6 +344,7 @@ export function chatView(chId, opts = {}) {
         box.append(h('div.att-media.embed-image', { onclick: () => lightbox(e.image, 'image') }, h('img', { src: e.image, loading: 'lazy', alt: '', onload: () => keepPinned() })));
         continue;
       }
+      if (e.type === 'rich') { box.append(AP.richEmbed(e, m, wireBody)); continue; }
       const card = h('div.embed' + (e.large || e.type === 'youtube' ? '.large' : ''), { style: { '--bar': e.color || 'var(--line-strong)' } });
       const text = h('div.embed-text');
       if (e.site) text.append(h('div.embed-site', null, e.site));
@@ -476,6 +482,7 @@ export function chatView(chId, opts = {}) {
       '-',
       m.body ? { label: 'Copy text', icon: 'copy', run: () => copyText(decode(m.body)) } : null,
       { label: 'Copy message link', icon: 'link', run: () => copyText(base) },
+      AP.appMenuItems(chId, 3, m.id, nodes.get(m.id) || anchor),
       devMode() ? { label: 'Copy message ID', icon: 'hashId', run: () => copyText(m.id) } : null,
       m.embeds && m.embeds.length && (mine || canManage) ? { label: 'Remove embeds', icon: 'x', run: () => api('DELETE', `/messages/${m.id}/embeds`) } : null,
       m.poll && mine && Date.now() < m.poll.end ? { label: 'End poll now', icon: 'poll', run: () => api('POST', `/messages/${m.id}/endpoll`) } : null,
@@ -822,6 +829,11 @@ export function chatView(chId, opts = {}) {
       let text = ta.value.trim();
       if (!text && !files.length && !extra.gif) return;
       let sendOpts = {};
+      const typedCmd = /^\/([\w-]+)(?:\s+([\s\S]*))?$/.exec(text);
+      if (typedCmd && !COMMANDS.some(c => c.name === typedCmd[1].toLowerCase())) {
+        const ac_ = (AP.cachedCommands(chId) || []).find(c => c.type === 1 && c.name === typedCmd[1].toLowerCase());
+        if (ac_) { startCmd(ac_, typedCmd[2]); return; }
+      }
       if (text.startsWith('/') && COMMANDS.some(c => text.slice(1).split(/\s/)[0].toLowerCase() === c.name)) {
         let r;
         try { r = await runCommand(text, { chId, sid, encode: (t) => encode(t, server && server.id), openGifs: (q) => openPicker(gifBtn, { tab: 'gif', query: q, onEmoji: insertEmoji, onGif: (g) => send({ gif: g }) }) }); }
@@ -896,8 +908,9 @@ export function chatView(chId, opts = {}) {
       const cmd = /^\/(\w*)$/.exec(before);
       if (cmd) {
         const q = cmd[1].toLowerCase();
-        const items = COMMANDS.filter(c => c.name.startsWith(q) && (!c.perm || (server && c.perm.split('|').some(p => P(p))))).map(c => ({ glyph: icon('slash', 'sm'), label: '/' + c.name + (c.arg ? ` ` : ''), dim: c.desc, insert: `/${c.name} `, argHint: c.arg }));
-        if (!items.length) return closeAc();
+        const own = COMMANDS.filter(c => c.name.startsWith(q) && (!c.perm || (server && c.perm.split('|').some(p => P(p))))).map(c => ({ glyph: icon('slash', 'sm'), label: '/' + c.name + (c.arg ? ` ` : ''), dim: c.desc, insert: `/${c.name} `, argHint: c.arg }));
+        const items = [...own, ...AP.slashItems(chId, q, new Set(COMMANDS.map(c => c.name)))].slice(0, 30);
+        if (!items.length) { if (!AP.cachedCommands(chId)) AP.loadCommands(chId).then(() => { if (/^\/\w*$/.test(ta.value.slice(0, ta.selectionStart))) checkAc(); }); return closeAc(); }
         ac = { items, sel: 0, start: 0, end: pos, kind: '/' };
         return drawAc();
       }
@@ -945,6 +958,7 @@ export function chatView(chId, opts = {}) {
     }
     function acceptAc() {
       const it = ac.items[ac.sel];
+      if (it.appCmd) { startCmd(it.appCmd); return; }
       ta.value = ta.value.slice(0, ac.start) + it.insert + ta.value.slice(ac.end);
       const p = ac.start + it.insert.length;
       ta.setSelectionRange(p, p);
@@ -997,7 +1011,32 @@ export function chatView(chId, opts = {}) {
     const gifBtn = h('button.icon-btn.gif-btn', { title: 'GIFs', onclick: () => openPicker(gifBtn, { tab: 'gif', onEmoji: insertEmoji, onGif: (g) => send({ gif: g }) }) }, h('span', null, 'GIF'));
     const emoBtn = h('button.icon-btn', { title: 'Emoji', onclick: () => openPicker(emoBtn, { tab: 'emoji', onEmoji: insertEmoji, onGif: (g) => send({ gif: g }) }) }, icon('smile'));
     const micBtn = h('button.icon-btn.mic-btn', { title: 'Voice message', onclick: () => startRecording() }, icon('mic'));
-    const sendBtn = h('button.icon-btn.send-btn', { title: 'Send', onclick: () => send() }, icon('send'));
+    const sendBtn = h('button.icon-btn.send-btn', { title: 'Send', onclick: () => cmdUi ? cmdUi.submit() : send() }, icon('send'));
+    // app slash commands swap the text box for an option bar
+    let cmdUi = null;
+    function startCmd(c, rest) {
+      closeAc();
+      ta.value = ''; drafts.delete(chId); grow();
+      const firstText = c.opts.find(o => o.type === 'string' && !o.choices);
+      if (!c.opts.length) {
+        bar.classList.add('cmd-run');
+        AP.runInteraction({ kind: 'command', ch: chId, cmd: c.id, options: {} }).catch(x => toast(x.message, true)).finally(() => bar.classList.remove('cmd-run'));
+        return;
+      }
+      if (cmdUi) cmdUi.el.remove();
+      const prefill = rest && firstText ? { [firstText.name]: rest } : null;
+      cmdUi = AP.commandBar(chId, c, { onCancel: endCmd, onDone: endCmd, prefill });
+      bar.classList.add('cmd-mode');
+      ta.before(cmdUi.el);
+      cmdUi.focus();
+    }
+    function endCmd() {
+      if (!cmdUi) return;
+      cmdUi.el.remove();
+      cmdUi = null;
+      bar.classList.remove('cmd-mode');
+      ta.focus();
+    }
     function insertEmoji(v) {
       let text = v;
       if (v.startsWith('<')) { const m = /^<a?:(\w+):/.exec(v); text = `:${m[1]}:`; }
@@ -1083,6 +1122,7 @@ export function chatView(chId, opts = {}) {
     }
     refresh();
     loadEmoji();
+    AP.loadCommands(chId);
     ta.placeholder = server && (S.channels.get(chId) || ch).slow ? `Message ${label} · slowmode ${slowText((S.channels.get(chId) || ch).slow)}` : `Message ${label}`;
     requestAnimationFrame(grow);
     return {
