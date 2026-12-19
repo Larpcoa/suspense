@@ -27,8 +27,19 @@ async function page(name, viewport = { width: 1440, height: 900 }) {
 }
 const shot = async (p, n) => { await p.waitForTimeout(450); return p.screenshot({ path: `${SHOTS}/${n}.png` }); };
 
+// a fresh visitor lands straight in the app as a guest, with a demo server
+const G = await page('G');
+await G.goto(BASE);
+await G.waitForSelector('.app');
+await G.waitForSelector('.rail-item[data-sid]');
+await G.click('.rail-item[data-sid] .rail-btn');
+await G.waitForSelector('.msg .body:has-text("chem final")');
+ok(true, 'visitor skips sign-in and sees the demo server');
+await shot(G, '00-guest');
+await G.close();
+
 const A = await page('A');
-await A.goto(BASE);
+await A.goto(BASE + '/login');
 await A.waitForSelector('.auth form');
 await shot(A, '01-signup');
 await A.fill('input[autocomplete=username]', 'maya' + sfx);
@@ -36,6 +47,8 @@ await A.fill('input[autocomplete=nickname]', 'Maya');
 await A.fill('input[type=password]', 'password123');
 await A.click('button[type=submit]');
 await A.waitForSelector('.app');
+await A.goto(BASE + '/');
+await A.waitForSelector('.home');
 ok(true, 'A signs up and lands in app');
 await shot(A, '02-home');
 
@@ -53,20 +66,25 @@ const link = await A.inputValue('.modal .invite-row input');
 ok(/\/invite\/[A-Za-z0-9]{8}$/.test(link), 'invite link generated');
 await A.keyboard.press('Escape');
 
-// B joins through the invite
+// B opens the invite link with no account: becomes a guest, accepts, then saves the account
 const B = await page('B');
 await B.goto(link.replace(/^https?:\/\/[^/]+/, BASE));
-await B.waitForSelector('.auth form');
-ok(await B.isVisible('text=Invited to Night Shift'), 'invite shown on signup page');
-await B.fill('input[autocomplete=username]', 'jonah' + sfx);
-await B.fill('input[autocomplete=nickname]', 'Jonah');
-await B.fill('input[type=password]', 'password123');
-await B.click('button[type=submit]');
-await B.waitForSelector('.invite-card', { timeout: 8000 }).catch(async (e) => { await shot(B, 'fail-b'); console.log('B body:', (await B.innerText('body')).slice(0, 400)); console.log(errors); throw e; });
+await B.waitForSelector('.invite-card');
 await shot(B, '03-invite');
 await B.click('.invite-card .btn.primary');
 await B.waitForSelector('.side-head:has-text("Night Shift")');
-ok(true, 'B accepts invite and lands in server');
+ok(true, 'B (guest) accepts invite and lands in server');
+await B.click('.me-panel button[title=Settings]');
+await B.waitForSelector('.settings h2:has-text("Profile")');
+await B.click('.settings nav button:has-text("Account")');
+await B.fill('.settings input[autocomplete=username]', 'jonah' + sfx);
+await B.fill('.settings .pane input:not([type=password]):not([autocomplete])', 'Jonah');
+await B.fill('.settings input[type=password]', 'password123');
+await B.click('.settings .btn.primary:has-text("Save")');
+await B.waitForSelector('.settings h2:has-text("Account")');
+ok(true, 'guest saves a real account');
+await B.keyboard.press('Escape');
+await B.waitForSelector('.me-card b:has-text("Jonah")');
 
 // messaging
 await A.waitForSelector('.sys:has-text("Jonah")');
@@ -202,7 +220,7 @@ await A.click('.rail-item:not(:first-child) .rail-btn:not(.ghost) >> nth=-1');
 await A.waitForTimeout(500);
 await shot(A, '11-light');
 const M = await page('M', { width: 390, height: 844 });
-await M.goto(BASE);
+await M.goto(BASE + '/login');
 await M.evaluate(() => localStorage.setItem('suspense.hasAccount', '1'));
 await M.reload();
 await M.fill('input[autocomplete=username]', 'maya' + sfx);

@@ -112,7 +112,8 @@ export function bytes(n) {
   return (n / 1024 / 1024).toFixed(1) + ' MB';
 }
 export function initials(name) {
-  const w = String(name || '?').trim().split(/\s+/).filter(Boolean);
+  let w = String(name || '?').trim().split(/\s+/).filter(Boolean);
+  if (w.length > 1) w = w.filter(x => /^\p{L}/u.test(x)).concat(w.filter(x => !/^\p{L}/u.test(x))).slice(0, w.filter(x => /^\p{L}/u.test(x)).length > 1 ? 2 : 1);
   if (w.length > 1) return (w[0][0] + w[1][0]).toUpperCase();
   return (w[0] || '?').slice(0, 2).replace(/^./, c => c.toUpperCase());
 }

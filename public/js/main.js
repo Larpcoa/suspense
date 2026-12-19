@@ -12,8 +12,20 @@ if (inviteCode) sessionStorage.setItem('suspense.invite', inviteCode);
 
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
 
-if (!getToken()) authScreen();
+if (location.pathname === '/login' && !getToken()) authScreen();
+else if (!getToken()) startGuest();
 else boot();
+
+async function startGuest() {
+  bootScreen();
+  try {
+    const r = await api('POST', '/guest');
+    setToken(r.token);
+    boot();
+  } catch {
+    authScreen();
+  }
+}
 
 function bootScreen() {
   clear(root);
@@ -105,6 +117,7 @@ async function authScreen() {
           const r = await api('POST', mode === 'signup' ? '/register' : '/login', { name: name.value, password: pass.value, display: display.value });
           setToken(r.token);
           localStorage.setItem('suspense.hasAccount', '1');
+          if (location.pathname === '/login') history.replaceState(null, '', '/');
           boot();
         } catch (x) {
           err.textContent = x.message;

@@ -364,6 +364,24 @@ export function userSettings(start = 'profile') {
       return wrap;
     };
     const account = () => {
+      if (S.me.guest) {
+        const nm = h('input.input', { autocomplete: 'username', autocapitalize: 'off', spellcheck: false, maxLength: 24 });
+        const dn = h('input.input', { maxLength: 32 });
+        const pw = h('input.input', { type: 'password', autocomplete: 'new-password' });
+        nm.addEventListener('input', () => { nm.value = nm.value.toLowerCase().replace(/[^a-z0-9_.]/g, ''); });
+        const err = h('div.err');
+        return h('div', null, h('h2', null, 'Save your account'),
+          h('label.field', null, h('span', null, 'Username'), nm),
+          h('label.field', null, h('span', null, 'Display name'), dn),
+          h('label.field', null, h('span', null, 'Password'), pw), err,
+          h('div', { style: { display: 'flex', gap: '8px', alignItems: 'center' } },
+            h('button.btn.primary', { onclick: async () => {
+              err.textContent = '';
+              try { await api('POST', '/claim', { name: nm.value, display: dn.value, password: pw.value }); localStorage.setItem('suspense.hasAccount', '1'); toast('Account saved'); draw(); }
+              catch (x) { err.textContent = x.message; }
+            } }, 'Save'),
+            h('button.btn.link', { onclick: logout }, 'Sign in instead')));
+      }
       const cur = h('input.input', { type: 'password', autocomplete: 'current-password' });
       const nw = h('input.input', { type: 'password', autocomplete: 'new-password', minLength: 8 });
       const err = h('div.err');
@@ -386,5 +404,5 @@ export function userSettings(start = 'profile') {
 async function logout() {
   try { await api('POST', '/logout'); } catch {}
   setToken(null);
-  location.href = '/';
+  location.href = '/login';
 }

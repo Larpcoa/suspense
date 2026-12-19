@@ -437,7 +437,7 @@ function homeView() {
     h('div.home-grid', null,
       card('plus', 'Create a server', null, () => M.createServer(navigate)),
       card('link', 'Join a server', null, () => M.joinServer(navigate)),
-      card('gear', 'Profile', null, () => M.userSettings())),
+      S.me.guest ? card('check', 'Save your account', null, () => M.userSettings('account')) : card('gear', 'Profile', null, () => M.userSettings())),
     h('div.home-sec', null,
       h('div.find-dm', null, findInput, h('button.btn.primary', { onclick: go }, 'Message'))));
 }

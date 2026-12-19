@@ -83,6 +83,7 @@ export class Core {
         w INTEGER, h INTEGER, chunks INTEGER NOT NULL, created INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS chunks (fid TEXT NOT NULL, idx INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY (fid, idx));
     `);
+    try { this.sql.exec('ALTER TABLE users ADD COLUMN guest INTEGER NOT NULL DEFAULT 0'); } catch {}
   }
 
   // ---------- helpers ----------
@@ -91,7 +92,7 @@ export class Core {
 
   userPublic(u) {
     if (!u) return null;
-    return { id: u.id, name: u.name, display: u.display, avatar: u.avatar, color: u.color, status: u.status, bio: u.bio };
+    return { id: u.id, name: u.name, display: u.display, avatar: u.avatar, color: u.color, status: u.status, bio: u.bio, guest: !!u.guest };
   }
   getUser(id) { return this.userPublic(this.one('SELECT * FROM users WHERE id=?', id)); }
 
@@ -223,6 +224,7 @@ export class Core {
 
     if (route === 'POST /register') return this.register(await this.body(req));
     if (route === 'POST /login') return this.login(await this.body(req));
+    if (route === 'POST /guest') return this.guest(req);
 
     const me = this.auth(req);
     if (route === 'GET /invites/:') return this.peekInvite(me, p[1]);
@@ -235,6 +237,7 @@ export class Core {
         return json({ ok: true });
       }
       case 'GET /me': return json(this.ready(me, null));
+      case 'POST /claim': return this.claim(me, await this.body(req));
       case 'PATCH /me': return this.updateMe(me, await this.body(req));
       case 'POST /upload': return this.upload(me, req);
       case 'POST /servers': return this.createServer(me, await this.body(req));
@@ -282,6 +285,87 @@ export class Core {
     const t = token();
     this.sql.exec('INSERT INTO sessions VALUES (?,?,?)', t, id, Date.now());
     return json({ token: t });
+  }
+
+  // ---------- guests ----------
+  async guest(req) {
+    const ip = req.headers.get('cf-connecting-ip') || 'local';
+    this.throttle('ip:' + ip, 'guest', 10, 3600000);
+    const id = newId();
+    const n = Math.floor(1000 + Math.random() * 9000);
+    const name = 'guest' + code(6).toLowerCase().replace(/[^a-z0-9]/g, 'x');
+    const salt = code(16);
+    const pass = await hashPw(token(), salt);
+    const color = COLORS[Math.floor(Math.random() * COLORS.length)];
+    this.sql.exec('INSERT INTO users (id,name,display,pass,salt,color,created,guest) VALUES (?,?,?,?,?,?,?,1)', id, name, `Guest ${n}`, pass, salt, color, Date.now());
+    const t = token();
+    this.sql.exec('INSERT INTO sessions VALUES (?,?,?)', t, id, Date.now());
+    this.seedDemo(id);
+    return json({ token: t });
+  }
+
+  demoUser(name, display, color, status) {
+    const u = this.one('SELECT id FROM users WHERE name=?', name);
+    if (u) return u.id;
+    const id = newId();
+    this.sql.exec('INSERT INTO users (id,name,display,pass,salt,color,status,created) VALUES (?,?,?,?,?,?,?,?)', id, name, display, 'x', 'x', color, status, Date.now());
+    return id;
+  }
+
+  seedDemo(uid) {
+    const mila = this.demoUser('mila', 'Mila', '#be123c', 'finals week');
+    const theo = this.demoUser('theo', 'Theo', '#0f766e', '');
+    const jun = this.demoUser('jun', 'Jun', '#1d4ed8', 'in the lab');
+    const now = Date.now();
+    const sid = newId();
+    this.sql.exec('INSERT INTO servers VALUES (?,?,?,?,?)', sid, 'Night Shift', null, uid, now);
+    for (const m of [uid, mila, theo, jun]) this.sql.exec('INSERT INTO members VALUES (?,?,?)', sid, m, now);
+    const general = newId(), clips = newId();
+    this.sql.exec('INSERT INTO channels (id,sid,kind,name,topic,pos) VALUES (?,?,?,?,?,?)', general, sid, 'text', 'general', '', 0);
+    this.sql.exec('INSERT INTO channels (id,sid,kind,name,pos) VALUES (?,?,?,?,?)', clips, sid, 'text', 'clips', 1);
+    this.sql.exec('INSERT INTO channels (id,sid,kind,name,pos) VALUES (?,?,?,?,?)', newId(), sid, 'voice', 'Lounge', 100);
+    this.sql.exec('INSERT INTO channels (id,sid,kind,name,pos) VALUES (?,?,?,?,?)', newId(), sid, 'voice', 'Study room', 101);
+    const say = (ch, who, body, reply) => {
+      const id = newId();
+      this.sql.exec('INSERT INTO messages (id,ch,author,body,reply) VALUES (?,?,?,?,?)', id, ch, who, body, reply || null);
+      this.sql.exec('UPDATE channels SET last=? WHERE id=?', id, ch);
+      return id;
+    };
+    const react = (mid, e, ...who) => { for (const w of who) this.sql.exec('INSERT INTO reactions VALUES (?,?,?)', mid, e, w); };
+    say(general, mila, 'who is awake');
+    say(general, theo, 'unfortunately');
+    const a = say(general, jun, 'chem final is in **9 hours** and i just found out it covers ch 12');
+    react(a, '💀', mila, theo);
+    say(general, mila, 'ch 12 was literally on the review sheet jun');
+    say(general, mila, '||i also did not read the review sheet||');
+    const b = say(general, theo, 'voice in 10? we can split the chapters');
+    react(b, '👍', mila, jun);
+    say(general, jun, 'yes please', b);
+    say(general, theo, `<@${uid}> you in?`);
+    say(clips, theo, 'saved this for the group chat archive');
+    say(clips, mila, '```\nprint("hello from the night shift")\n```');
+    // a DM
+    const dm = newId();
+    this.sql.exec("INSERT INTO channels (id,sid,kind) VALUES (?,NULL,'dm')", dm);
+    this.sql.exec('INSERT INTO dm_members VALUES (?,?)', dm, uid);
+    this.sql.exec('INSERT INTO dm_members VALUES (?,?)', dm, mila);
+    say(dm, mila, 'hey! welcome to Suspense');
+    say(dm, mila, 'try the emoji picker, or hop in the Lounge');
+  }
+
+  async claim(me, b) {
+    if (!me.guest) bad('Already a full account');
+    const name = str(b.name, 24, 'Username').toLowerCase();
+    if (!NAME_RE.test(name)) bad('Usernames are 2-24 characters: letters, numbers, _ and .');
+    if (this.one('SELECT 1 AS x FROM users WHERE name=? AND id<>?', name, me.id)) bad('That username is taken');
+    const pw = typeof b.password === 'string' ? b.password : '';
+    if (pw.length < 8) bad('Password needs at least 8 characters');
+    const salt = code(16), pass = await hashPw(pw, salt);
+    const display = me.display.startsWith('Guest ') ? (typeof b.display === 'string' && b.display.trim() ? b.display.trim().slice(0, 32) : name) : me.display;
+    this.sql.exec('UPDATE users SET name=?, pass=?, salt=?, guest=0, display=? WHERE id=?', name, pass, salt, display, me.id);
+    const pub = this.getUser(me.id);
+    this.send([me.id, ...this.contacts(me.id)], { t: 'user', user: pub });
+    return json(pub);
   }
 
   async login(b) {
