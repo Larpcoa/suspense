@@ -141,7 +141,7 @@ export function chatView(chId, opts = {}) {
       el.append(h('div.gutter', null, av));
       if (m.reply) content.append(replyRef(m.reply));
       content.append(h('div.msg-meta', null,
-        h('span.author', { style: server ? nameStyle(sid, m.author) : { color: u.color }, onclick: (e) => profileCard(e.currentTarget, m.author) }, displayName(m.author, sid)),
+        h('span.author', { style: nameStyle(server ? sid : null, m.author, { color: true }), onclick: (e) => profileCard(e.currentTarget, m.author) }, displayName(m.author, sid)),
         roleIcon(m.author), userTag(m.author),
         h('time', { title: fullDate(t) }, stampOf(t)), silent,
         (m.flags & 32) ? h('span.pub-chip', { title: 'Published to followers' }, icon('megaphone', 'sm')) : null));
@@ -174,7 +174,7 @@ export function chatView(chId, opts = {}) {
   function replyRef(r) {
     if (r.gone) return h('div.reply-ref', null, h('span', { style: { fontStyle: 'italic' } }, 'Deleted message'));
     return h('div.reply-ref', { onclick: () => flashTo(r.id) },
-      avatar(r.author, 16), h('b', { style: server ? nameStyle(sid, r.author) : { color: user(r.author).color } }, displayName(r.author, sid)),
+      avatar(r.author, 16), h('b', { style: nameStyle(server ? sid : null, r.author, { color: true }) }, displayName(r.author, sid)),
       h('span', null, r.body ? plain(r.body) : (r.flags & F_VOICE) ? 'Voice message' : r.poll ? 'Poll: ' + r.poll.q : r.att ? 'Click to see attachment' : ''));
   }
 
@@ -796,7 +796,7 @@ export function chatView(chId, opts = {}) {
       closeAc();
       S.holdRead.delete(chId);
       const c = cache();
-      const temp = { nonce, id: '', ch: chId, author: S.me.id, body, kind: 'msg', att: [], reactions: [], flags: sendOpts.silent ? F_SILENT : 0, reply: replyTo ? { id: replyTo.id, author: replyTo.author, body: replyTo.body } : null };
+      const temp = { nonce, id: '', ch: chId, author: S.me.id, body, kind: 'msg', att: [], reactions: [], flags: (sendOpts.silent ? F_SILENT : 0) | (sendOpts.tts ? 64 : 0), reply: replyTo ? { id: replyTo.id, author: replyTo.author, body: replyTo.body } : null };
       if (c && c.loaded && !c.detached && (body || extra.gif)) {
         if (extra.gif) temp.att = [{ type: 'gif', ...extra.gif }];
         c.list.push(temp);
@@ -809,7 +809,7 @@ export function chatView(chId, opts = {}) {
         await Promise.all(pend.map(p => p.promise));
         const fl = pend.filter(p => p.id).map(p => ({ id: p.id, spoiler: p.spoiler || undefined, alt: p.alt || undefined }));
         if (!body && !fl.length && !extra.gif) return;
-        await api('POST', `/channels/${chId}/messages`, { body, files: fl, gif: extra.gif, reply: replyTo && replyTo.id, noping: replyTo && !ping, silent: sendOpts.silent, nonce });
+        await api('POST', `/channels/${chId}/messages`, { body, files: fl, gif: extra.gif, reply: replyTo && replyTo.id, noping: replyTo && !ping, silent: sendOpts.silent, tts: sendOpts.tts, nonce });
         startSlow();
       } catch (x) {
         toast(x.message, true);

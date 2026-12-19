@@ -6,6 +6,7 @@ import { S, on, user, displayName, dmTitle, isRequest, pref, isMuted, putDm } fr
 import { modal, formModal, menu, avatar, popover, closePop, confirmModal, profileCard, pickFile } from './ui.js';
 import { openPicker, emojiGlyph } from './pickers.js';
 import { upload, fileUrl } from './api.js';
+import * as PF from './profile.js';
 
 export const PRESENCE = {
   online: ['Online', 'on'],
@@ -40,7 +41,9 @@ export function statusMenu(anchor) {
   el.append(h('hr'));
   el.append(h('button', { onclick: () => { closePop(); customStatusModal(); } }, h('span.grow', null, S.me.status ? 'Edit custom status' : 'Set a custom status'), icon('smile', 'sm')));
   if (S.me.status || S.me.semoji) el.append(h('button.danger', { onclick: async () => { closePop(); await api('PATCH', '/me', { status: '', semoji: null, suntil: null }); } }, h('span.grow', null, 'Clear status'), icon('x', 'sm')));
+  el.append(h('button', { onclick: () => { closePop(); PF.activityModal(); } }, h('span.grow', null, S.me.act ? 'Edit activity' : 'Set an activity'), icon('bolt', 'sm')));
   el.append(h('hr'));
+  if (!S.me.guest) el.append(h('button', { onclick: () => { closePop(); setTimeout(() => PF.accountsMenu(anchor), 140); } }, h('span.grow', null, 'Switch accounts'), icon('users', 'sm')));
   el.append(h('button', { onclick: () => { closePop(); copyText(S.me.name); } }, h('span.grow', null, 'Copy username'), icon('copy', 'sm')));
   popover(anchor, el, { place: 'top-start' });
 }

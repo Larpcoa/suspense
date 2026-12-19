@@ -245,6 +245,7 @@ export const COMMANDS = [
   { name: 'me', desc: 'Says it in italics', arg: 'action' },
   { name: 'spoiler', desc: 'Hides the message behind a spoiler', arg: 'message' },
   { name: 'silent', desc: 'Sends without notifying anyone', arg: 'message' },
+  { name: 'tts', desc: 'Reads the message out loud to everyone here', arg: 'message' },
   { name: 'poll', desc: 'Starts a poll', arg: 'question' },
   { name: 'gif', desc: 'Searches GIFs', arg: 'search' },
   { name: 'schedule', desc: 'Sends this message later', arg: 'message' },
@@ -267,6 +268,7 @@ export async function runCommand(text, ctx) {
     case 'me': return { body: arg ? `_${arg}_` : '' };
     case 'spoiler': return { body: arg ? `||${arg}||` : '' };
     case 'silent': return { body: arg, opts: { silent: true } };
+    case 'tts': return { body: arg, opts: { tts: true } };
     case 'poll': pollModal(ctx.chId, arg); return null;
     case 'gif': ctx.openGifs(arg); return null;
     case 'schedule': if (!arg) { toast('Write the message after /schedule', true); return null; } scheduleModal(ctx.chId, ctx.encode(arg)); return null;

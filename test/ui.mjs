@@ -199,7 +199,7 @@ await B.click('.stage-bar .hang');
 // DM + ring
 await A.click('.chan:has-text("general")');
 await A.click('.members .member:has-text("Jonah")');
-await A.click('.profile .btn.primary');
+await A.click('.pop-profile .btn.primary');
 await A.waitForURL(/\/dm\//);
 await A.fill(ta, 'hey, call?');
 await A.press(ta, 'Enter');

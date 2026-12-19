@@ -505,6 +505,7 @@ export const features = {
     if (b.silent) flags |= F_SILENT;
     if (b.noping) flags |= F_NOPING;
     if (b.noembed) flags |= F_NOEMBED;
+    if (b.tts && body.trim()) flags |= 64;
     if (b.voice && att.length === 1 && att[0].mime && att[0].mime.startsWith('audio/')) flags |= F_VOICE;
     if (/@(everyone|here)\b/.test(body) && this.canMentionEveryone(me.id, ch)) flags |= F_EVERYONE;
     let reply = null;

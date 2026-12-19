@@ -1,7 +1,9 @@
 // Popovers, menus, modals, avatars, profile cards, lightbox.
 import { h, icon, initials, clear, toast } from './util.js';
 import { fileUrl } from './api.js';
-import { S, user } from './state.js';
+import { S, user, avatarOf } from './state.js';
+import { decoration } from './cosmetics.js';
+import * as PF from './profile.js';
 
 const layer = () => document.getElementById('layer');
 
@@ -123,9 +125,11 @@ export function confirmModal(title, text, cta, run) {
 // ---------- avatar ----------
 export function avatar(uid, size = 40, opts = {}) {
   const u = user(uid);
-  const face = h('div.face', { style: { background: u.avatar ? 'var(--bg-raise)' : u.color, fontSize: Math.round(size * 0.38) + 'px' } },
-    u.avatar ? h('img', { src: fileUrl(u.avatar), alt: '', loading: 'lazy', draggable: false }) : initials(u.display || u.name));
+  const pic = opts.global ? u.avatar : avatarOf(uid, opts.sid);
+  const face = h('div.face', { style: { background: pic ? 'var(--bg-raise)' : u.color, fontSize: Math.round(size * 0.38) + 'px' } },
+    pic ? h('img', { src: fileUrl(pic), alt: '', loading: 'lazy', draggable: false }) : initials(u.display || u.name));
   const el = h('div.av', { style: { width: size + 'px', height: size + 'px' }, dataset: { uid } }, face);
+  if (u.deco && opts.deco !== false && size >= 28) el.append(decoration(u.deco, size));
   if (opts.status) {
     el.append(h('i.dot.' + presenceClass(uid), { style: opts.ring ? { '--ring': opts.ring } : null }));
     if (opts.ring) el.style.setProperty('--ring', opts.ring);
@@ -145,22 +149,9 @@ export function serverIcon(s, size = 44) {
   return document.createTextNode(initials(s.name));
 }
 
-// ---------- profile card ----------
-let profileActions = null;
-export function setProfileActions(fn) { profileActions = fn; }
-export function profileCard(anchor, uid, place = 'right-start') {
-  const u = user(uid);
-  const card = h('div.profile', null,
-    h('div.banner', { style: { background: u.color } }),
-    h('div.inner', null,
-      avatar(uid, 76, { status: true, ring: 'var(--bg-pop)' }),
-      h('h3', null, u.display),
-      h('div.handle', null, '@' + u.name),
-      (u.status || u.semoji) ? h('div.status', null, u.semoji ? h('span.semoji', { html: /^<a?:/.test(u.semoji) ? `<img class="cemoji" src="/e/${u.semoji.split(':')[2].replace('>', '')}">` : u.semoji.replace(/[<>&]/g, '') }) : null, u.status || '') : null,
-      u.bio ? h('div.bio', null, u.bio) : null,
-      profileActions ? profileActions(uid) : null));
-  popover(anchor, card, { place });
-}
+// ---------- profile card (lives in profile.js) ----------
+export function setProfileActions(fn) { PF.setCardActions(fn); }
+export function profileCard(anchor, uid, place = 'right-start') { return PF.profileCard(anchor, uid, place); }
 
 // ---------- lightbox ----------
 export function lightbox(src, kind, name) {

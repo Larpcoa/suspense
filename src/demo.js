@@ -15,6 +15,23 @@ const PEOPLE = {
   ren: { display: 'Ren', color: '#4d7c0f', status: '', semoji: null, presence: 'idle', bio: '' },
 };
 
+// Profile extras for the demo people (batch 4 showcase).
+const LOOKS = {
+  mila: { pronouns: 'she/her', theme: ['#be123c', '#7c3aed'], deco: 'halo', effect: 'stars', plate: 'dusk', nstyle: { f: 'round', g: null }, banner: [[190, 18, 60], [76, 29, 149]],
+    act: { k: 'listening', name: 'lofi for chem finals', details: 'study beats', state: 'on repeat', ago: 23 }, links: [{ t: 'instagram', v: 'mila.studies' }, { t: 'spotify', v: 'milaaa' }, { t: 'github', v: 'mila-codes', ok: true }] },
+  theo: { pronouns: 'he/him', theme: ['#0f766e', '#0c4a6e'], deco: 'headphones', effect: null, plate: 'tide', nstyle: { f: 'default', g: ['#2dd4bf', '#38bdf8'] }, banner: [[15, 118, 110], [12, 74, 110]],
+    act: { k: 'playing', name: 'Minecraft', details: 'Survival, day 41', state: 'building a castle', ago: 52 }, links: [{ t: 'twitch', v: 'theo_live' }, { t: 'steam', v: 'theo2am' }, { t: 'youtube', v: 'theobuilds' }] },
+  jun: { pronouns: 'they/them', theme: null, deco: 'glitch', effect: 'scan', plate: 'static', nstyle: { f: 'mono', g: null }, banner: [[29, 78, 216], [8, 47, 73]],
+    act: null, links: [{ t: 'github', v: 'junlab', ok: true }, { t: 'website', v: 'https://jun.dev' }] },
+  nova: { pronouns: 'she/they', theme: ['#9333ea', '#db2777'], deco: 'bubbles', effect: 'petals', plate: null, nstyle: { f: 'hand', g: null }, banner: null, act: null, links: [] },
+  pia: { pronouns: '', theme: null, deco: 'leaves', effect: 'fireflies', plate: 'moss', nstyle: null, banner: [[161, 98, 7], [63, 98, 18]], act: null, links: [{ t: 'bluesky', v: 'pia.bsky.social' }] },
+  ozzy: { pronouns: 'he/him', theme: null, deco: 'flame', effect: null, plate: 'ember', nstyle: { f: 'wide', g: null }, banner: null,
+    act: { k: 'competing', name: 'Rocket League', details: 'Ranked 2v2', state: 'Diamond II', ago: 8 }, links: [{ t: 'xbox', v: 'OzzyOnWheels' }, { t: 'psn', v: 'ozzy_rl' }] },
+  lux: { pronouns: '', theme: ['#c2410c', '#fbbf24'], deco: 'crown', effect: 'confetti', plate: 'chrome', nstyle: { f: 'serif', g: ['#fb923c', '#fde047'] }, banner: [[194, 65, 12], [250, 204, 21]], act: null, links: [{ t: 'x', v: 'luxposts' }, { t: 'tiktok', v: 'luxorgo' }] },
+  ren: { pronouns: 'he/they', theme: null, deco: 'frost', effect: 'snow', plate: 'grid', nstyle: null, banner: null,
+    act: { k: 'watching', name: 'Organic Chemistry Tutor', details: 'SN1 vs SN2', state: null, ago: 14 }, links: [] },
+};
+
 const REPLIES = {
   mila: ['wait you actually replied', 'ok but have you done ch 11 yet', 'lol', 'say less', 'i\'m going to pretend i understood that', 'brb refilling coffee', 'honestly same', 'we should all just hop in the Lounge'],
   theo: ['real', 'give me 5 min, coffee machine is being dramatic', 'i\'ll put that in the game plan', 'bet', 'that\'s actually smart', 'ok but who\'s quizzing who at 4'],
@@ -255,6 +272,27 @@ export const demo = {
     return id;
   },
 
+  async demoLook(name, id) {
+    const L = LOOKS[name];
+    if (!L) return;
+    let banner = null;
+    if (L.banner) {
+      const [a, b] = L.banner;
+      const f = await this.demoAsset('demobn' + name.slice(0, 5).padEnd(5, '0'), id, 'image/png', 'banner.png', async () => ({
+        data: await png(600, 210, (x, y) => {
+          const t = x / 600 * 0.75 + y / 210 * 0.25;
+          const n = (Math.sin(x * 0.045 + y * 0.03) + Math.sin(x * 0.011 - y * 0.06)) * 7 + ((x * 7 + y * 13) % 5) - 2;
+          return [a[0] + (b[0] - a[0]) * t + n, a[1] + (b[1] - a[1]) * t + n, a[2] + (b[2] - a[2]) * t + n];
+        }), w: 600, h: 210,
+      }));
+      banner = f.id;
+    }
+    const act = L.act ? JSON.stringify({ k: L.act.k, name: L.act.name, details: L.act.details, state: L.act.state, start: Date.now() - L.act.ago * 60000 }) : null;
+    this.sql.exec('UPDATE users SET pronouns=?, theme=?, deco=?, effect=?, plate=?, nstyle=?, banner=?, act=?, links=? WHERE id=?',
+      L.pronouns, L.theme ? JSON.stringify(L.theme) : null, L.deco, L.effect, L.plate, L.nstyle ? JSON.stringify(L.nstyle) : null, banner, act,
+      JSON.stringify(L.links.map(l => ({ t: l.t, v: l.v, ok: !!l.ok }))), id);
+  },
+
   async demoAsset(id, owner, mime, name, make) {
     const f = this.one('SELECT id, mime, name, size, w, h, meta FROM files WHERE id=?', id);
     if (f) { const { meta, ...rest } = f; return { type: 'file', ...rest, ...(meta ? JSON.parse(meta) : {}) }; }
@@ -269,6 +307,7 @@ export const demo = {
   async seedDemo(uid) {
     const P = {};
     for (const n of Object.keys(PEOPLE)) P[n] = this.demoUser(n);
+    for (const n of Object.keys(PEOPLE)) await this.demoLook(n, P[n]);
     const { mila, theo, jun, nova, pia } = P;
     const now = Date.now();
     let seq = 0;

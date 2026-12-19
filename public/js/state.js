@@ -24,9 +24,11 @@ export const S = {
   due: 0,                 // reminders that fired and haven't been seen
   holdRead: new Set(),    // channels marked unread while open
   acts: new Map(),        // ch -> running activity
+  notes: {},              // uid -> { note, nick } (private to me)
 };
 
 export const isVoiceKind = (k) => k === 'voice' || k === 'stage';
+export const F_TTS = 64;
 export const F_SILENT = 1, F_NOPING = 2, F_NOEMBED = 4, F_VOICE = 8, F_EVERYONE = 16;
 
 export function pref(k, fallback = null) {
@@ -86,7 +88,12 @@ export function emit(topic, data) {
 export const user = (id) => S.users[id] || { id, name: 'unknown', display: 'Unknown user', color: '#6b645c' };
 export const displayName = (id, sid) => {
   const s = S.servers.get(sid === undefined ? (S.route && S.route.sid) : sid);
-  return (s && s.nicks && s.nicks[id]) || user(id).display || user(id).name;
+  return (s && s.nicks && s.nicks[id]) || (S.notes[id] && S.notes[id].nick) || user(id).display || user(id).name;
+};
+// per-server avatar for the server in view, else the global one
+export const avatarOf = (id, sid) => {
+  const s = S.servers.get(sid === undefined ? (S.route && S.route.sid) : sid);
+  return (s && s.savatars && s.savatars[id]) || user(id).avatar;
 };
 
 // ---------- roles + permissions ----------
@@ -109,11 +116,23 @@ export function roleColor(sid, uid) {
   const r = rolesOf(s, uid).find(r => r.color);
   return r ? { color: r.color, color2: r.color2 } : null;
 }
-export function nameStyle(sid, uid) {
+export const FONT_STYLE = {
+  serif: { fontFamily: 'ui-serif, "New York", Georgia, "Times New Roman", serif', letterSpacing: '0' },
+  mono: { fontFamily: 'ui-monospace, "SF Mono", Menlo, Consolas, monospace', letterSpacing: '-.01em' },
+  round: { fontFamily: 'ui-rounded, "SF Pro Rounded", "Nunito", "Varela Round", system-ui, sans-serif' },
+  wide: { letterSpacing: '.07em', fontWeight: '800', textTransform: 'uppercase', fontSize: '.92em' },
+  hand: { fontFamily: '"Bradley Hand", "Segoe Print", "Chalkboard SE", cursive', letterSpacing: '0' },
+};
+const grad = (a, b) => ({ backgroundImage: `linear-gradient(90deg, ${a}, ${b})`, WebkitBackgroundClip: 'text', backgroundClip: 'text', color: 'transparent' });
+// Name color + font: a colored role wins on color; the person's own style fills in otherwise.
+export function nameStyle(sid, uid, opts = {}) {
+  const u = user(uid);
+  const ns = u.nstyle;
+  const font = ns && FONT_STYLE[ns.f] ? FONT_STYLE[ns.f] : {};
   const c = sid ? roleColor(sid, uid) : null;
-  if (!c) return sid ? { color: user(uid).color } : {};
-  if (c.color2) return { backgroundImage: `linear-gradient(90deg, ${c.color}, ${c.color2})`, WebkitBackgroundClip: 'text', backgroundClip: 'text', color: 'transparent' };
-  return { color: c.color };
+  if (c) return { ...font, ...(c.color2 ? grad(c.color, c.color2) : { color: c.color }) };
+  if (ns && ns.g) return { ...font, ...grad(ns.g[0], ns.g[1]) };
+  return { ...font, ...(sid || opts.color ? { color: u.color } : {}) };
 }
 
 function putServer(s) {
@@ -179,6 +198,7 @@ export function apply(m) {
       S.mentions = m.mentions || {};
       S.rel = m.rel || {};
       S.acts = new Map((m.acts || []).map(a => [a.ch, a]));
+      S.notes = m.notes || {};
       S.prefs = m.prefs || {};
       S.receipts = m.receipts || {};
       S.saved = new Set(m.saved || []);
@@ -189,6 +209,11 @@ export function apply(m) {
       for (const c of S.msgs.values()) c.stale = true;
       emit('ready');
       emit('nav');
+      break;
+    }
+    case 'note': {
+      if (m.note || m.nick) S.notes[m.uid] = { note: m.note, nick: m.nick }; else delete S.notes[m.uid];
+      emit('users', m.uid);
       break;
     }
     case 'user': {

@@ -13,6 +13,9 @@ import { plain } from './markdown.js';
 import { pinsPanel, inboxPanel, savedPanel, searchBox, jumpTo } from './panels.js';
 import { friendsView, requestsView, statusMenu, notifyMenu, newMessageModal, groupSettings, addToGroup, groupIcon, blockUser, statusLine } from './social.js';
 import { emojiGlyph } from './pickers.js';
+import { plateClass } from './cosmetics.js';
+import { activityLine, rememberAccount, accountsMenu } from './profile.js';
+import * as LK from './look.js';
 
 let sock;
 let els = {};
@@ -110,7 +113,9 @@ export function startApp(socket) {
   on('saved', () => renderHead());
   on('server.gone', (sid) => { if (S.route.sid === sid) { toast('You\'re no longer in that server'); navigate('/', true); } });
   on('channel.gone', (id) => { if (S.route.ch === id) navigate(S.route.sid ? `/s/${S.route.sid}` : '/', true); });
-  on('msg', ({ msg }) => notify(msg));
+  on('msg', ({ msg }) => { notify(msg); readAloud(msg); });
+  on('call', () => LK.setAutoStreamer(!!call.screen));
+  rememberAccount();
   on('remind', (m) => reminder(m));
   on('raw:notice', (m) => toast(m.text, true));
   on('raw:ring', (m) => showRing(m));
@@ -148,12 +153,20 @@ export function startApp(socket) {
   els.main.addEventListener('drop', (e) => { if (view && view.dropFiles && e.dataTransfer.files.length) { e.preventDefault(); view.dropFiles([...e.dataTransfer.files]); } });
 
   document.addEventListener('keydown', (e) => {
-    const mod = e.metaKey || e.ctrlKey;
-    if (mod && e.shiftKey && e.key.toLowerCase() === 'm') { e.preventDefault(); if (call.ch) toggleMute(); }
-    if (mod && e.shiftKey && e.key.toLowerCase() === 'd') { e.preventDefault(); if (call.ch) toggleDeaf(); }
-    if (mod && e.key.toLowerCase() === 'f' && els.head) { const i = els.head.querySelector('.search-box input'); if (i) { e.preventDefault(); i.focus(); } }
-    if (mod && e.key.toLowerCase() === 'k') { e.preventDefault(); M.quickSwitcher(navigate); }
-    if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) { e.preventDefault(); stepChannel(e.key === 'ArrowUp' ? -1 : 1, e.shiftKey); }
+    if (e.defaultPrevented || document.querySelector('.keycap.rec')) return;
+    const K = (a) => LK.keyIs(e, a);
+    const modalOpen = () => document.querySelector('.scrim:not(.out)');
+    if (K('mute')) { e.preventDefault(); if (call.ch) toggleMute(); }
+    else if (K('deafen')) { e.preventDefault(); if (call.ch) toggleDeaf(); }
+    else if (K('camera')) { e.preventDefault(); if (call.ch) toggleCam(); }
+    else if (K('leave')) { e.preventDefault(); if (call.ch) leave(); }
+    else if (K('search')) { const i = els.head && els.head.querySelector('.search-box input'); if (i) { e.preventDefault(); i.focus(); } }
+    else if (K('switcher')) { e.preventDefault(); if (!modalOpen()) M.quickSwitcher(navigate); }
+    else if (K('prev') || K('next')) { e.preventDefault(); stepChannel(K('prev') ? -1 : 1, false); }
+    else if (K('prevUnread') || K('nextUnread')) { e.preventDefault(); stepChannel(K('prevUnread') ? -1 : 1, true); }
+    else if (K('settings')) { e.preventDefault(); if (!modalOpen()) M.userSettings(); }
+    else if (K('streamer')) { e.preventDefault(); LK.setStreamer(!LK.streamerOn()); }
+    else if (K('inbox')) { const b = els.head && els.head.querySelector('.icon-btn[title="Mentions"]'); if (b) { e.preventDefault(); inboxPanel(b); } }
     if (e.key === 'Escape' && view && view.focus && !document.querySelector('.scrim:not(.out), .pop:not(.out)') && document.activeElement.tagName !== 'TEXTAREA') markCurrentRead();
     if (!e.metaKey && !e.ctrlKey && !e.altKey && e.key.length === 1 && view && view.focus && !document.querySelector('.scrim:not(.out), .pop:not(.out)') && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) view.focus();
   });
@@ -385,7 +398,7 @@ function serverMenu(anchor, s, place = 'bottom-start') {
     '-',
     { label: 'Mark as read', icon: 'check', run: () => markServerRead(s) },
     { label: 'Notification settings', icon: 'bell', run: () => notifyMenu(anchor, s.id, 'server', place) },
-    { label: 'Change nickname', icon: 'edit', run: () => SV.nickModal(s, S.me.id) },
+    { label: 'Edit server profile', icon: 'edit', run: () => SV.serverProfileModal(s) },
     { label: 'Custom emoji', icon: 'smile', run: () => M.serverSettings(s, navigate, 'emoji') },
     devMode() ? { label: 'Copy server ID', icon: 'hashId', run: () => copyText(s.id) } : null,
     '-',
@@ -506,7 +519,7 @@ function renderSideLists() {
     const dms = sortedDms();
     const reqs = [...S.dms.values()].filter(isRequest).length;
     const pend = Object.values(S.rel).filter(x => x === 'in').length;
-    sig = JSON.stringify(['dm', reqs, pend, dms.map(d => { const o = dmOther(d), u = user(o); return [d.id, dmTitle(d), d.icon, d.users.length, u.avatar, u.status, u.semoji, u.presence, S.online.has(o), participants(d.id).length > 0, S.dmUnread[d.id] || 0, isMuted(d.id)]; })]);
+    sig = JSON.stringify(['dm', reqs, pend, dms.map(d => { const o = dmOther(d), u = user(o); return [d.id, dmTitle(d), d.icon, d.users.length, u.avatar, u.status, u.semoji, u.presence, u.plate, u.deco, u.act && u.act.name, displayName(o, null), S.online.has(o), participants(d.id).length > 0, S.dmUnread[d.id] || 0, isMuted(d.id)]; })]);
   }
   if (sig !== sideSig) {
     const prevSig = sideSig;
@@ -560,11 +573,12 @@ function renderSideLists() {
         const u = user(other);
         const inCall = participants(d.id).length > 0;
         const n = isMuted(d.id) ? 0 : S.dmUnread[d.id];
-        const row = h('button.dm-row' + (isMuted(d.id) ? '.muted' : ''), { dataset: { ch: d.id }, onclick: () => navigate('/dm/' + d.id), oncontextmenu: (e) => { e.preventDefault(); dmMenu(row, d); } },
+        const row = h('button.dm-row' + (isMuted(d.id) ? '.muted' : '') + (d.group ? '' : plateClass(u)), { dataset: { ch: d.id }, onclick: () => navigate('/dm/' + d.id), oncontextmenu: (e) => { e.preventDefault(); dmMenu(row, d); } },
           d.group ? groupIcon(d, 32) : avatar(other, 32, { status: true, ring: 'var(--bg-side)' }),
-          h('span.name', null, d.group ? dmTitle(d) : u.display,
+          h('span.name', null, d.group ? dmTitle(d) : displayName(other, null),
             inCall ? h('span.sub', { style: { color: 'var(--ok)' } }, 'In a call')
               : d.group ? h('span.sub', null, `${d.users.length} members`)
+              : u.act ? h('span.sub', null, activityLine(u))
               : (u.status || u.semoji) ? h('span.sub', null, statusLine(other)) : null),
           n ? h('span.chan', { style: { width: 'auto', height: 'auto', padding: 0 } }, h('span.count', null, n)) : null,
           h('span.row-x', { title: 'More', onclick: (e) => { e.stopPropagation(); dmMenu(row, d); } }, icon('dots', 'sm')));
@@ -832,10 +846,10 @@ function renderMembers() {
     const u = user(id);
     const vc = voiceOf(id);
     const top = s ? rolesOf(s, id).find(r => r.icon) : null;
-    const el = h('button.member' + (offline ? '.offline' : ''), { onclick: () => profileCard(el, id, 'left-start') },
+    const el = h('button.member' + (offline ? '.offline' : '') + plateClass(u), { onclick: () => profileCard(el, id, 'left-start') },
       avatar(id, 32, { status: true, ring: 'var(--bg-side)' }),
-      h('span.who', null, h('b', null, h('span.nm', { style: s ? nameStyle(s.id, id) : {} }, displayName(id)), top ? h('span.ricon', { title: top.name }, emojiGlyph(top.icon)) : null, owner === id ? icon('crown', 'crown') : null),
-        vc ? h('span', { style: { color: 'var(--ok)' } }, 'In voice') : (u.status || u.semoji) ? statusLine(id) : null));
+      h('span.who', null, h('b', null, h('span.nm', { style: nameStyle(s ? s.id : null, id) }, displayName(id)), top ? h('span.ricon', { title: top.name }, emojiGlyph(top.icon)) : null, owner === id ? icon('crown', 'crown') : null),
+        vc ? h('span', { style: { color: 'var(--ok)' } }, 'In voice') : u.act ? activityLine(u) : (u.status || u.semoji) ? statusLine(id) : null));
     return el;
   };
   const groups = [];
@@ -941,17 +955,25 @@ function shouldNotify(msg) {
   return true;
 }
 
+function readAloud(msg) {
+  if (!msg || msg.author === S.me.id || !msg.body) return;
+  const here = S.route.ch === msg.ch && !document.hidden;
+  const tts = (msg.flags & 64) && LK.ttsOn() && (S.route.ch === msg.ch || !document.hidden);
+  if (!tts && !(here && LK.ttsAll())) return;
+  LK.speak(displayName(msg.author), plain(msg.body).slice(0, 300));
+}
+
 function notify(msg) {
   if (!shouldNotify(msg)) return;
   const here = S.route.ch === msg.ch && !document.hidden;
   if (here) return;
   if (S.me.presence === 'dnd' || inQuietHours()) return;
-  chime('msg');
+  if (!LK.streamerOn()) chime('msg');
   if ('Notification' in window && Notification.permission === 'granted' && localStorage.getItem('suspense.notify') !== 'off' && document.hidden) {
     const c = S.channels.get(msg.ch);
     const d = S.dms.get(msg.ch);
     const where = d ? (d.group ? `${displayName(msg.author)} in ${dmTitle(d)}` : displayName(msg.author)) : `${displayName(msg.author)} in #${c.name}`;
-    const preview = localStorage.getItem('suspense.notifyPreview') === 'off' ? 'New message' : (plain(msg.body || '') || (msg.poll ? 'Poll: ' + msg.poll.q : 'Sent an attachment'));
+    const preview = (localStorage.getItem('suspense.notifyPreview') === 'off' || LK.streamerOn()) ? 'New message' : (plain(msg.body || '') || (msg.poll ? 'Poll: ' + msg.poll.q : 'Sent an attachment'));
     const n = new Notification(where, { body: preview, tag: msg.ch, icon: '/icon-192.png' });
     n.onclick = () => { window.focus(); navigate(d ? '/dm/' + msg.ch : `/s/${c.sid}/${c.id}`); n.close(); };
   }

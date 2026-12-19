@@ -144,9 +144,10 @@ export function idTime(id) {
   return Math.floor(parseInt(id, 36) / 1024);
 }
 
-const tf = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
-const df = new Intl.DateTimeFormat(undefined, { month: 'long', day: 'numeric', year: 'numeric' });
-const sf = new Intl.DateTimeFormat(undefined, { month: 'numeric', day: 'numeric', year: '2-digit' });
+const LOC = (typeof localStorage !== 'undefined' && localStorage.getItem('suspense.region')) || undefined;
+const tf = new Intl.DateTimeFormat(LOC, { hour: 'numeric', minute: '2-digit' });
+const df = new Intl.DateTimeFormat(LOC, { month: 'long', day: 'numeric', year: 'numeric' });
+const sf = new Intl.DateTimeFormat(LOC, { month: 'numeric', day: 'numeric', year: '2-digit' });
 export function timeOf(t) { return tf.format(t); }
 export function dayOf(t) { return df.format(t); }
 export function stampOf(t) {
@@ -189,7 +190,7 @@ export async function copyText(s) {
 
 export function relTime(t) {
   const d = t - Date.now(), a = Math.abs(d);
-  const rtf = new Intl.RelativeTimeFormat(undefined, { numeric: 'auto' });
+  const rtf = new Intl.RelativeTimeFormat(LOC, { numeric: 'auto' });
   const steps = [[60e3, 1e3, 'second'], [3600e3, 60e3, 'minute'], [864e5, 3600e3, 'hour'], [2592e6, 864e5, 'day'], [31536e6, 2592e6, 'month'], [Infinity, 31536e6, 'year']];
   for (const [lim, div, unit] of steps) if (a < lim) return rtf.format(Math.round(d / div), unit);
 }
@@ -202,5 +203,5 @@ export function untilText(t) {
   if (hrs < 48) return `${hrs}h left`;
   return `${Math.round(a / 864e5)}d left`;
 }
-export const fullDate = (t) => new Date(t).toLocaleString(undefined, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' });
+export const fullDate = (t) => new Date(t).toLocaleString(LOC, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' });
 export function isMac() { return /Mac|iPhone|iPad/.test(navigator.platform); }

@@ -472,6 +472,32 @@ function membersPane(s0) {
   wrap.append(h('h2', null, `Members`), q, list);
   return wrap;
 }
+export function serverProfileModal(s) {
+  const uid = S.me.id;
+  let file = (s.savatars || {})[uid] || null, show = file ? fileUrl(file) : null;
+  const inp = h('input.input', { value: (s.nicks || {})[uid] || '', maxLength: 32, placeholder: user(uid).display });
+  const pic = h('button.sp-pic', { type: 'button', title: 'Change server avatar' });
+  const draw = () => { clear(pic); pic.append(show ? h('img', { src: show, alt: '' }) : avatar(uid, 72, { global: true, deco: false }), h('span.sp-edit', null, icon('edit', 'sm'))); };
+  draw();
+  pic.onclick = async () => {
+    const [f] = await pickFile('image/png,image/jpeg,image/gif,image/webp');
+    if (!f) return;
+    if (f.size > 8 * 1024 * 1024) return toast('Images are capped at 8 MB', true);
+    show = URL.createObjectURL(f); draw();
+    try { file = (await upload(f)).id; } catch (x) { toast(x.message, true); }
+  };
+  const reset = h('button.btn.small.link', { type: 'button', onclick: () => { file = null; show = null; draw(); } }, 'Use my main avatar');
+  formModal({
+    title: `Your profile in ${s.name}`,
+    fields: [h('div.sp-row', null, pic, h('div', null, h('div.dim', { style: { fontSize: '13px', marginBottom: '6px' } }, 'Only people in this server see these.'), reset)),
+      h('label.field', null, h('span', null, 'Nickname'), inp)],
+    submit: async (f, close) => {
+      await api('PATCH', `/servers/${s.id}/members/${uid}`, { nick: inp.value });
+      await api('PUT', `/servers/${s.id}/avatar`, { file });
+      close();
+    },
+  });
+}
 export function nickModal(s, uid) {
   const inp = h('input.input', { value: (s.nicks || {})[uid] || '', maxLength: 32, placeholder: user(uid).display });
   formModal({ title: 'Nickname', fields: h('label.field', null, h('span', null, `In ${s.name}`), inp), submit: async (f, close) => { await api('PATCH', `/servers/${s.id}/members/${uid}`, { nick: inp.value }); close(); } });
@@ -659,8 +685,8 @@ function insightsPane(s) {
     const bars = (vals, label) => {
       const max = Math.max(1, ...vals);
       return h('div.chart', null, h('div.chart-label', null, label),
-        h('div.bars', null, vals.map((v, i) => h('div.bar', { title: `${new Date(d.since + i * 86400000).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}: ${v}`, style: { '--h': (v / max * 100) + '%', '--d': i * 25 + 'ms' } }))),
-        h('div.chart-axis', null, h('span', null, new Date(d.since).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })), h('span', null, 'Today')));
+        h('div.bars', null, vals.map((v, i) => h('div.bar', { title: `${new Date(d.since + i * 86400000).toLocaleDateString(localStorage.getItem('suspense.region') || undefined, { month: 'short', day: 'numeric' })}: ${v}`, style: { '--h': (v / max * 100) + '%', '--d': i * 25 + 'ms' } }))),
+        h('div.chart-axis', null, h('span', null, new Date(d.since).toLocaleDateString(localStorage.getItem('suspense.region') || undefined, { month: 'short', day: 'numeric' })), h('span', null, 'Today')));
     };
     for (const p of d.people) S.users[p.uid] = S.users[p.uid] || p.user;
     wrap.append(
@@ -686,9 +712,9 @@ export function eventsModal(s0, navigate) {
         const where = e.ch ? (S.channels.get(e.ch) || {}).name : e.loc;
         const date = new Date(e.start);
         const card = h('div.event-card' + (e.live ? '.live' : ''), null,
-          h('div.ev-date', null, h('span', null, date.toLocaleDateString(undefined, { month: 'short' })), h('b', null, date.getDate())),
+          h('div.ev-date', null, h('span', null, date.toLocaleDateString(localStorage.getItem('suspense.region') || undefined, { month: 'short' })), h('b', null, date.getDate())),
           h('div.grow', null,
-            h('div.ev-when', null, e.live ? h('span.live-dot', null, 'Happening now') : date.toLocaleString(undefined, { weekday: 'short', hour: 'numeric', minute: '2-digit' }) + ` · ${relTime(e.start).replace(' ago', '')}`),
+            h('div.ev-when', null, e.live ? h('span.live-dot', null, 'Happening now') : date.toLocaleString(localStorage.getItem('suspense.region') || undefined, { weekday: 'short', hour: 'numeric', minute: '2-digit' }) + ` · ${relTime(e.start).replace(' ago', '')}`),
             h('b.ev-name', null, e.name),
             e.descr ? h('p.ev-desc', null, e.descr) : null,
             h('div.ev-meta', null, icon(e.ch ? 'voice' : 'pin', 'sm'), h('span', null, where || 'Somewhere'), h('span.dim', null, `· ${e.interested} interested`))),
@@ -931,7 +957,7 @@ export function guideView(s, navigate) {
       w.items.length ? h('h3.sub-h', null, 'Start here') : null,
       h('div.welcome-items', null, w.items.map(it => { const c = S.channels.get(it.ch); return c ? h('button.welcome-item', { onclick: () => navigate(`/s/${s.id}/${c.id}`) }, h('span.we', null, it.emoji ? emojiGlyph(it.emoji) : icon(KIND_ICON[c.kind] || 'hash')), h('span.grow', null, h('b', null, it.text || c.name), h('span.dim', null, (c.kind === 'voice' || c.kind === 'stage' ? '' : '#') + c.name)), icon('right', 'sm')) : null; })),
       s.rules ? h('div', null, h('h3.sub-h', null, 'Rules'), h('div.rules-text.body', { html: render(s.rules) })) : null,
-      s.events.length ? h('div', null, h('h3.sub-h', null, 'Coming up'), s.events.slice(0, 3).map(e => h('div.rank', null, h('span', null, e.name), h('span.dim', null, new Date(e.start).toLocaleString(undefined, { weekday: 'short', hour: 'numeric', minute: '2-digit' }))))) : null));
+      s.events.length ? h('div', null, h('h3.sub-h', null, 'Coming up'), s.events.slice(0, 3).map(e => h('div.rank', null, h('span', null, e.name), h('span.dim', null, new Date(e.start).toLocaleString(localStorage.getItem('suspense.region') || undefined, { weekday: 'short', hour: 'numeric', minute: '2-digit' }))))) : null));
 }
 
 // ---------- announcement follows ----------

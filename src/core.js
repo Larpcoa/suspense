@@ -12,6 +12,7 @@ import { newId, code, token, hex, hashPw, safeEq, HttpError, bad, forbid, missin
 import { demo } from './demo.js';
 import { servers, migrateServers } from './servers.js';
 import { voice, migrateVoice } from './voice.js';
+import { profile, migrateProfile } from './profile.js';
 import { features } from './features.js';
 export { newId };
 
@@ -57,6 +58,7 @@ export class Core {
     addCol('users', 'demo INTEGER NOT NULL DEFAULT 0');
     migrateServers(this.sql, addCol);
     migrateVoice(this.sql, addCol);
+    migrateProfile(this.sql, addCol);
     addCol('messages', 'flags INTEGER NOT NULL DEFAULT 0');
     addCol('messages', 'embeds TEXT');
     addCol('messages', 'poll TEXT');
@@ -666,4 +668,5 @@ export class Core {
   }
 }
 
-Object.assign(Core.prototype, features, demo, servers, voice);
+Core.prototype.coreUpdateMe = Core.prototype.updateMe;
+Object.assign(Core.prototype, features, demo, servers, voice, profile);

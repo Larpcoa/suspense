@@ -4,6 +4,8 @@ import { api, upload, fileUrl, emojiUrl, setToken } from './api.js';
 import { S, user, displayName, emit, apply, pref, dmTitle, isRequest } from './state.js';
 import { modal, formModal, confirmModal, avatar, pickFile } from './ui.js';
 import { call, switchMic, switchSpeaker, getMicLevel, keyLabel, pttKey, refreshInputMode, camFx, camFxPref, setCamFx, CAM_FILTERS, goLivePref, setGoLive } from './voice.js';
+import * as PF from './profile.js';
+import * as LK from './look.js';
 
 const COLORS = ['#c2410c', '#0f766e', '#4d7c0f', '#1d4ed8', '#9333ea', '#be123c', '#a16207', '#0e7490', '#7c2d12', '#15803d', '#6d28d9', '#b45309'];
 
@@ -120,47 +122,28 @@ export function userSettings(start = 'profile') {
     const draw = () => {
       stopTest();
       if (!nav.childElementCount) {
-        for (const [k, label] of [['profile', 'Profile'], ['account', 'Account'], ['privacy', 'Privacy & safety'], ['notify', 'Notifications'], ['voice', 'Voice & video'], ['look', 'Appearance'], ['advanced', 'Advanced']]) {
+        for (const [k, label] of [['profile', 'Profile'], ['account', 'Account'], ['connections', 'Connections'], ['privacy', 'Privacy & safety'], ['notify', 'Notifications'], ['voice', 'Voice & video'], ['look', 'Appearance'], ['a11y', 'Accessibility'], ['keys', 'Keybinds'], ['advanced', 'Advanced']]) {
           nav.append(h('button', { dataset: { tab: k }, onclick: () => { tab = k; draw(); } }, label));
         }
         nav.append(h('button.danger', { onclick: logout }, 'Log out'));
       }
       nav.querySelectorAll('[data-tab]').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
       clear(pane);
-      const inner = { profile, voice, look, account, privacy, notify, advanced }[tab]();
+      const inner = { profile, voice, look, account, privacy, notify, advanced, connections: PF.connectionsPane, a11y: LK.a11yPane, keys: LK.keysPane }[tab]();
       inner.classList.add('view-enter');
       pane.append(inner);
     };
     const profile = () => {
       const me = S.me;
-      const up = imageUploader(me.avatar, true, 'Profile photo');
-      const display = h('input.input', { value: me.display, maxLength: 32 });
-      const status = h('input.input', { value: me.status || '', maxLength: 80, placeholder: '' });
-      const bio = h('textarea.input', { maxLength: 300, rows: 3, placeholder: '' }, me.bio || '');
-      let color = me.color;
-      const sw = h('div.swatches');
-      const drawSw = () => { if (!sw.childElementCount) for (const c of COLORS) sw.append(h('button', { type: 'button', style: { background: c }, dataset: { c }, title: c, onclick: () => { color = c; drawSw(); } })); sw.querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.c === color)); };
-      drawSw();
-      const err = h('div.err');
-      return h('div', null, h('h2', null, 'Profile'), up.el,
-        h('label.field', null, h('span', null, 'Display name'), display),
-        h('label.field', null, h('span', null, 'Status'), status),
-        h('label.field', null, h('span', null, 'About me'), bio),
-        h('div.field', null, h('span', null, 'Name color'), sw),
-        (() => {
-          const tagged = [...S.servers.values()].filter(x => x.tag);
-          if (!tagged.length) return null;
-          const cur = me.stag ? me.stag.sid : '';
-          const sel = h('select.input.sel', { onchange: () => api('PUT', '/me/tag', { sid: sel.value || null }).then(() => toast('Tag updated')).catch(x => toast(x.message, true)) },
-            h('option', { value: '' }, 'None'), tagged.map(x => h('option', { value: x.id, selected: x.id === cur }, `${x.tag} · ${x.name}`)));
-          return h('label.field', null, h('span', null, 'Server tag'), sel);
-        })(),
-        err,
-        h('button.btn.primary', { onclick: async () => {
-          err.textContent = '';
-          try { await api('PATCH', '/me', { display: display.value, status: status.value, bio: bio.value, color, avatar: up.get() }); toast('Profile saved'); }
-          catch (x) { err.textContent = x.message; }
-        } }, 'Save profile'));
+      const tagged = [...S.servers.values()].filter(x => x.tag);
+      let tagEl = null;
+      if (tagged.length) {
+        const cur = me.stag ? me.stag.sid : '';
+        const sel = h('select.input.sel', { onchange: () => api('PUT', '/me/tag', { sid: sel.value || null }).then(() => toast('Tag updated')).catch(x => toast(x.message, true)) },
+          h('option', { value: '' }, 'None'), tagged.map(x => h('option', { value: x.id, selected: x.id === cur }, `${x.tag} · ${x.name}`)));
+        tagEl = h('label.field', null, h('span', null, 'Server tag'), sel);
+      }
+      return PF.profileEditor(tagEl);
     };
     const voice = () => {
       const wrap = h('div', null, h('h2', null, 'Voice & video'));
@@ -294,25 +277,7 @@ export function userSettings(start = 'profile') {
       wrap.append(h('h3', null, 'Soundboard'), h('div.row-set', null, h('span', null, 'Volume'), h('div.range-row', null, sb)));
       return wrap;
     };
-    const look = () => {
-      const wrap = h('div', null, h('h2', null, 'Appearance'));
-      const themes = ['dark', 'light'];
-      const seg = h('div.seg', { style: { '--n': 2, '--i': themes.indexOf(document.documentElement.dataset.theme) } });
-      const setTheme = (t) => {
-        const root = document.documentElement;
-        root.classList.add('theme-anim');
-        root.dataset.theme = t;
-        localStorage.setItem('suspense.theme', t);
-        document.querySelector('meta[name=theme-color]').content = t === 'dark' ? '#111113' : '#f4f4f5';
-        seg.style.setProperty('--i', themes.indexOf(t));
-        seg.querySelectorAll('button').forEach((b, i) => b.classList.toggle('on', themes[i] === t));
-        setTimeout(() => root.classList.remove('theme-anim'), 400);
-      };
-      for (const t of themes) seg.append(h('button' + (document.documentElement.dataset.theme === t ? '.on' : ''), { onclick: () => setTheme(t) }, t === 'dark' ? 'Dark' : 'Light'));
-      const perm = 'Notification' in window ? Notification.permission : 'denied';
-      wrap.append(h('div.row-set', null, h('span', null, 'Theme'), seg));
-      return wrap;
-    };
+    const look = LK.lookPane;
     const notify = () => {
       const wrap = h('div', null, h('h2', null, 'Notifications'));
       const perm = 'Notification' in window ? Notification.permission : 'denied';
@@ -353,7 +318,8 @@ export function userSettings(start = 'profile') {
     };
     const advanced = () => h('div', null, h('h2', null, 'Advanced'),
       h('div.row-set', null, h('span', null, 'Developer mode'), toggle(localStorage.getItem('suspense.dev') === '1', (v) => localStorage.setItem('suspense.dev', v ? '1' : '0'))),
-      h('div.row-set', null, h('span', null, 'Keyboard shortcuts'), h('button.btn.small', { onclick: shortcuts }, 'Show')));
+      h('div.row-set', null, h('span', null, 'Keyboard shortcuts'), h('button.btn.small', { onclick: shortcuts }, 'Show')),
+      ...LK.advancedExtras());
     const account = () => {
       if (S.me.guest) {
         const nm = h('input.input', { autocomplete: 'username', autocapitalize: 'off', spellcheck: false, maxLength: 24 });
@@ -389,7 +355,7 @@ export function userSettings(start = 'profile') {
     };
     draw();
     return h('div', null, h('div.settings', null, nav, pane), h('div.modal-foot', { style: { borderTop: '1px solid var(--line-soft)' } }, h('button.btn', { onclick: close }, 'Done')));
-  }, { wide: true, onClose: stopTest });
+  }, { xl: true, onClose: stopTest });
 }
 
 function selectEl(opts, val, onchange) {
@@ -410,8 +376,8 @@ function toggle(on, set) {
 }
 
 export function shortcuts() {
-  const mod = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl';
-  const rows = [[`${mod} K`, 'Quick switcher'], [`${mod} F`, 'Search'], ['Alt ↑ / ↓', 'Previous / next channel'], ['Alt Shift ↑ / ↓', 'Previous / next unread'], ['Esc', 'Mark channel read'], ['↑', 'Edit your last message'], [`${mod} Shift M`, 'Mute'], [`${mod} Shift D`, 'Deafen'], ['Shift Enter', 'New line']];
+  const map = JSON.parse(localStorage.getItem('suspense.keys') || '{}');
+  const rows = [...LK.KEY_ACTIONS.map(([k, l, d]) => [LK.comboLabel(k in map ? map[k] : d), l]).filter(r => r[0] !== 'Not set'), ['Esc', 'Mark channel read'], ['↑', 'Edit your last message'], ['Shift Enter', 'New line']];
   modal((close) => h('div', null, h('div.modal-body', null, h('h2', null, 'Keyboard shortcuts'),
     h('div.keys', null, rows.map(([k, l]) => h('div.key-row', null, h('span', null, l), h('kbd', null, k))))),
     h('div.modal-foot', null, h('button.btn.primary', { onclick: close }, 'Done'))));

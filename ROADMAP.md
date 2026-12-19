@@ -63,16 +63,16 @@ Every item from the feature list, grouped into batches. `[x]` shipped, `[ ]` to 
 - [x] Device icons, soundboard
 
 ## Batch 4: profiles, customization
-- [ ] Banner, pronouns, profile theme colors, per-server avatar (per-server nickname done)
-- [ ] Avatar decorations, profile effects, nameplates
-- [ ] Connected accounts
-- [ ] Badges
-- [ ] Rich presence (now playing)
-- [ ] Mutual servers/friends, friend nicknames, private notes
-- [ ] Multi-account switching
-- [ ] AMOLED + color themes, custom CSS, custom app icons
-- [ ] Compact/cozy, font size, zoom, reduced motion, saturation, TTS
-- [ ] Keybinds editor, streamer mode, language
+- [x] Banner, pronouns, profile theme colors, per-server avatar
+- [x] Avatar decorations, profile effects, nameplates
+- [x] Connected accounts
+- [x] Badges
+- [x] Rich presence (now playing)
+- [x] Mutual servers/friends, friend nicknames, private notes
+- [x] Multi-account switching
+- [x] AMOLED + color themes, custom CSS, custom app icons
+- [x] Compact/cozy, font size, zoom, reduced motion, saturation, TTS
+- [x] Keybinds editor, streamer mode, language
 
 ## Batch 5: moderation + safety
 - [ ] Ban (with purge), timeout, warn

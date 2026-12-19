@@ -236,8 +236,9 @@ await shot(B, 's4-events');
 
 await step('nickname shows instead of display name', async () => {
   await B.click('.side-head');
-  await menuItem(B, 'Change nickname');
-  await B.fill('.modal input.input', 'Benny');
+  await menuItem(B, 'Edit server profile');
+  await B.waitForSelector('.modal .sp-pic');
+  await B.fill('.modal label.field input.input', 'Benny');
   await B.click('.modal button[type=submit]');
   await A.click('.chan:has-text("general")');
   await A.waitForSelector('.compose-bar textarea');

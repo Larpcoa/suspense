@@ -5,6 +5,9 @@ import { S, apply, on } from './state.js';
 import { startApp, navigate } from './app.js';
 import { initGifs, loadEmoji } from './pickers.js';
 import { parseInvite } from './modals.js';
+import { applyLook } from './look.js';
+
+applyLook();
 
 const root = document.getElementById('root');
 const inviteCode = (() => { const m = /^\/invite\/([A-Za-z0-9]{6,12})\/?$/.exec(location.pathname); return m ? m[1] : null; })();
@@ -12,7 +15,8 @@ if (inviteCode) sessionStorage.setItem('suspense.invite', inviteCode);
 
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
 
-if (location.pathname === '/login' && !getToken()) authScreen();
+const addingAccount = location.pathname === '/login' && new URLSearchParams(location.search).has('add');
+if (location.pathname === '/login' && (!getToken() || addingAccount)) authScreen(addingAccount);
 else if (!getToken()) startGuest();
 else boot();
 
@@ -90,8 +94,8 @@ async function invitePage(code, sock) {
 }
 
 // ---------- sign in / sign up ----------
-async function authScreen() {
-  let mode = 'signup';
+async function authScreen(adding) {
+  let mode = adding ? 'login' : 'signup';
   let inviteInfo = null;
   const pending = sessionStorage.getItem('suspense.invite');
   if (pending) { try { inviteInfo = await api('GET', '/invites/' + pending); } catch {} }
@@ -118,6 +122,7 @@ async function authScreen() {
           setToken(r.token);
           localStorage.setItem('suspense.hasAccount', '1');
           if (location.pathname === '/login') history.replaceState(null, '', '/');
+          if (adding) { location.href = '/'; return; }
           boot();
         } catch (x) {
           err.textContent = x.message;
@@ -133,6 +138,7 @@ async function authScreen() {
     mode === 'signup' ? h('label.field', null, h('span', null, 'Display name'), display) : null,
     h('label.field', null, h('span', null, 'Password'), pass),
     err, btn,
+    adding ? h('button.btn.link', { type: 'button', style: { marginTop: '6px', width: '100%' }, onclick: () => { const a = JSON.parse(localStorage.getItem('suspense.accounts') || '[]')[0]; if (a) setToken(a.token); location.href = '/'; } }, 'Back') : null,
     h('div.swap', null, mode === 'signup' ? 'Already have an account? ' : 'New here? ',
       h('button', { type: 'button', onclick: () => { mode = mode === 'signup' ? 'login' : 'signup'; draw(); } }, mode === 'signup' ? 'Sign in' : 'Create an account')));
     formBox.append(form);
