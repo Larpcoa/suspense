@@ -1,7 +1,7 @@
 // The message list + composer for a text channel, thread or DM.
 import { h, icon, clear, idTime, timeOf, dayOf, stampOf, sameDay, bytes, toast, copyText, debounce, relTime, untilText, fullDate } from './util.js';
 import { api, upload, fileUrl, emojiUrl } from './api.js';
-import { S, on, emit, user, displayName, serverOf, allEmojis, pref, mentionsMe, dmTitle, isRequest, F_SILENT, F_NOPING, F_VOICE, F_NOEMBED } from './state.js';
+import { S, on, emit, user, displayName, serverOf, allEmojis, pref, mentionsMe, dmTitle, isRequest, F_SILENT, F_NOPING, F_VOICE, F_NOEMBED, can, nameStyle, rolesOf } from './state.js';
 import { render, isJumbo, plain, encode, decode, stamp } from './markdown.js';
 import { openPicker, emojiGlyph, recentEmoji, emojiList, loadEmoji } from './pickers.js';
 import { avatar, profileCard, lightbox, menu, confirmModal, pickFile, popover, closePop } from './ui.js';
@@ -16,13 +16,19 @@ let socketRef = null;
 export function setChatSocket(s) { socketRef = s; }
 const devMode = () => localStorage.getItem('suspense.dev') === '1';
 
+const slowText = (n) => n >= 3600 ? Math.round(n / 3600) + 'h' : n >= 60 ? `${Math.floor(n / 60)}:${String(n % 60).padStart(2, '0')}` : n + 's';
+
 export function chatView(chId, opts = {}) {
   const ch = S.channels.get(chId);
   const server = serverOf(chId);
   const isDm = ch.kind === 'dm';
   const dm = isDm ? S.dms.get(chId) : null;
   const other = dm && !dm.group ? dm.users.find(u => u !== S.me.id) || S.me.id : null;
-  const canManage = isDm || (server && server.owner === S.me.id);
+  const sid = server ? server.id : null;
+  const P = (perm) => !server || can(sid, perm, chId);
+  const canManage = isDm || (server && can(sid, 'manageMessages', chId));
+  const threadable = server && ['text', 'news'].includes(ch.kind);
+  const canSend = () => !server || (ch.kind === 'thread' ? can(sid, 'sendThreads', chId) : can(sid, 'send', chId));
   const label = isDm ? (dm.group ? dmTitle(dm) : '@' + displayName(other)) : ch.kind === 'thread' ? ch.name : '#' + ch.name;
 
   const inner = h('div.msgs-inner');
@@ -65,7 +71,7 @@ export function chatView(chId, opts = {}) {
       }).catch(() => {});
       return box;
     }
-    return h('div.chat-start', null, h('div.big', null, icon('hash')), h('h2', null, `Welcome to #${ch.name}`),
+    return h('div.chat-start', null, h('div.big', null, icon(ch.kind === 'news' ? 'megaphone' : 'hash')), h('h2', null, `Welcome to #${ch.name}`),
       ch.topic ? h('p', null, ch.topic) : null);
   }
 
@@ -135,8 +141,10 @@ export function chatView(chId, opts = {}) {
       el.append(h('div.gutter', null, av));
       if (m.reply) content.append(replyRef(m.reply));
       content.append(h('div.msg-meta', null,
-        h('span.author', { style: { color: u.color }, onclick: (e) => profileCard(e.currentTarget, m.author) }, u.display),
-        h('time', { title: fullDate(t) }, stampOf(t)), silent));
+        h('span.author', { style: server ? nameStyle(sid, m.author) : { color: u.color }, onclick: (e) => profileCard(e.currentTarget, m.author) }, displayName(m.author, sid)),
+        roleIcon(m.author), userTag(m.author),
+        h('time', { title: fullDate(t) }, stampOf(t)), silent,
+        (m.flags & 32) ? h('span.pub-chip', { title: 'Published to followers' }, icon('megaphone', 'sm')) : null));
     }
     if (m.fwd) content.append(fwdEl(m));
     content.append(bodyEl(m));
@@ -166,7 +174,7 @@ export function chatView(chId, opts = {}) {
   function replyRef(r) {
     if (r.gone) return h('div.reply-ref', null, h('span', { style: { fontStyle: 'italic' } }, 'Deleted message'));
     return h('div.reply-ref', { onclick: () => flashTo(r.id) },
-      avatar(r.author, 16), h('b', { style: { color: user(r.author).color } }, displayName(r.author)),
+      avatar(r.author, 16), h('b', { style: server ? nameStyle(sid, r.author) : { color: user(r.author).color } }, displayName(r.author, sid)),
       h('span', null, r.body ? plain(r.body) : (r.flags & F_VOICE) ? 'Voice message' : r.poll ? 'Poll: ' + r.poll.q : r.att ? 'Click to see attachment' : ''));
   }
 
@@ -301,18 +309,28 @@ export function chatView(chId, opts = {}) {
     return box;
   }
 
+  function roleIcon(uid) {
+    if (!server) return null;
+    const r = rolesOf(server, uid).find(r => r.icon);
+    return r ? h('span.ricon', { title: r.name }, emojiGlyph(r.icon)) : null;
+  }
+  function userTag(uid) {
+    const t = user(uid).stag;
+    return t ? h('span.stag.small', { title: t.name || '', style: { '--tc': t.color || 'var(--text-3)' } }, t.tag) : null;
+  }
+
   function fwdEl(m) {
     const f = m.fwd;
     const body = h('div.body');
     if (f.body) { body.innerHTML = render(f.body); wireBody(body); }
     const known = S.channels.get(f.ch);
     return h('div.fwd', null,
-      h('div.fwd-label', null, icon('forward', 'sm'), 'Forwarded'),
+      f.xpost ? h('div.fwd-label.xpost', null, icon('megaphone', 'sm'), h('b', null, f.xpost.server), ` #${f.xpost.channel}`) : h('div.fwd-label', null, icon('forward', 'sm'), 'Forwarded'),
       f.body ? body : null,
       f.att && f.att.length ? attsEl(f.att, { flags: f.flags || 0 }) : null,
       f.poll ? h('div.poll.no-anim', null, h('div.poll-q', null, f.poll.q), h('div.poll-sub', null, 'Poll'),
         h('div.poll-opts', null, f.poll.a.map(a => h('div.poll-opt', null, a.emoji ? h('span.pe', null, emojiGlyph(a.emoji)) : null, h('span.pt', null, a.text))))) : null,
-      h('div.fwd-src', null, known ? h('a', { onclick: () => jumpTo({ id: f.id, ch: f.ch }) }, placeLabel(f.ch)) : null, known ? ' · ' : '', stampOf(f.at)));
+      f.xpost ? null : h('div.fwd-src', null, known ? h('a', { onclick: () => jumpTo({ id: f.id, ch: f.ch }) }, placeLabel(f.ch)) : null, known ? ' · ' : '', stampOf(f.at)));
   }
 
   function threadChip(t) {
@@ -379,28 +397,29 @@ export function chatView(chId, opts = {}) {
   function toolsEl(m, mine) {
     const quick = (recentEmoji().length ? recentEmoji() : ['👍', '😂', '🔥']).filter(v => !v.startsWith('<')).slice(0, 3);
     const tools = h('div.msg-tools');
-    for (const q of quick) tools.append(h('button.quick', { title: 'React ' + q, onclick: () => react(m, q) }, q));
+    if (P('react')) for (const q of quick) tools.append(h('button.quick', { title: 'React ' + q, onclick: () => react(m, q) }, q));
     const addBtn = h('button', { title: 'Add reaction', onclick: () => openPicker(addBtn, { emojiOnly: true, place: 'left-start', onEmoji: (v) => react(m, v) }) }, icon('smile', 'sm'));
-    tools.append(addBtn);
-    tools.append(h('button', { title: 'Reply', onclick: () => comp.setReply(m) }, icon('reply', 'sm')));
+    if (P('react')) tools.append(addBtn);
+    if (canSend()) tools.append(h('button', { title: 'Reply', onclick: () => comp.setReply(m) }, icon('reply', 'sm')));
     if (mine && m.kind === 'msg' && !m.poll && !(m.flags & F_VOICE)) tools.append(h('button', { title: 'Edit', onclick: () => startEdit(m) }, icon('edit', 'sm')));
-    else if (server && ch.kind === 'text') tools.append(h('button', { title: 'Create thread', onclick: () => makeThread(m) }, icon('thread', 'sm')));
+    else if (threadable && (m.thread || P('createThreads'))) tools.append(h('button', { title: m.thread ? 'Open thread' : 'Create thread', onclick: () => makeThread(m) }, icon('thread', 'sm')));
     const more = h('button', { title: 'More', onclick: () => fullMenu(more, m, mine, 'left-start') }, icon('dots', 'sm'));
     tools.append(more);
     return tools;
   }
 
   function fullMenu(anchor, m, mine, place) {
-    const canDel = mine || (server && server.owner === S.me.id);
+    const canDel = mine || canManage;
     const saved = S.saved.has(m.id);
     const base = location.origin + (ch.sid ? `/s/${ch.sid}/${chId}/${m.id}` : `/dm/${chId}/${m.id}`);
     const items = [
-      { label: 'Add reaction', icon: 'smile', run: () => openPicker(anchor.getBoundingClientRect ? anchor : nodes.get(m.id), { emojiOnly: true, place: 'left-start', onEmoji: (v) => react(m, v) }) },
-      { label: 'Super reaction', icon: 'sparkle', run: () => openPicker(nodes.get(m.id) || anchor, { emojiOnly: true, place: 'left-start', onEmoji: (v) => react(m, v, true) }) },
+      P('react') ? { label: 'Add reaction', icon: 'smile', run: () => openPicker(anchor.getBoundingClientRect ? anchor : nodes.get(m.id), { emojiOnly: true, place: 'left-start', onEmoji: (v) => react(m, v) }) } : null,
+      P('react') ? { label: 'Super reaction', icon: 'sparkle', run: () => openPicker(nodes.get(m.id) || anchor, { emojiOnly: true, place: 'left-start', onEmoji: (v) => react(m, v, true) }) } : null,
       mine && m.kind === 'msg' && !m.poll && !(m.flags & F_VOICE) ? { label: 'Edit message', icon: 'edit', run: () => startEdit(m) } : null,
-      { label: 'Reply', icon: 'reply', run: () => comp.setReply(m) },
+      canSend() ? { label: 'Reply', icon: 'reply', run: () => comp.setReply(m) } : null,
       { label: 'Forward', icon: 'forward', run: () => forwardModal(m) },
-      server && ch.kind === 'text' ? { label: m.thread ? 'Open thread' : 'Create thread', icon: 'thread', run: () => makeThread(m) } : null,
+      threadable && (m.thread || P('createThreads')) ? { label: m.thread ? 'Open thread' : 'Create thread', icon: 'thread', run: () => makeThread(m) } : null,
+      ch.kind === 'news' && m.kind === 'msg' && !(m.flags & 32) && (mine || canManage) ? { label: 'Publish', icon: 'megaphone', run: () => api('POST', `/messages/${m.id}/publish`).then(r => toast(r.sent ? `Published to ${r.sent} server${r.sent > 1 ? 's' : ''}` : 'Published')).catch(x => toast(x.message, true)) } : null,
       '-',
       canManage ? { label: m.pinned ? 'Unpin message' : 'Pin message', icon: 'pin', run: () => api(m.pinned ? 'DELETE' : 'PUT', `/messages/${m.id}/pin`).catch(x => toast(x.message, true)) } : null,
       { label: saved ? 'Remove from saved' : 'Save message', icon: 'bookmark', run: () => api(saved ? 'DELETE' : 'PUT', `/messages/${m.id}/save`, saved ? undefined : {}).then(() => toast(saved ? 'Removed' : 'Saved')).catch(x => toast(x.message, true)) },
@@ -674,6 +693,8 @@ export function chatView(chId, opts = {}) {
   subs.push(on('receipt', (c) => { if (c === chId) placeSeen(); }));
   subs.push(on('marked', (c) => { if (c === chId) { computeUnread(); rebuild(true); syncUnreadBar(); } }));
   subs.push(on('dm', (id) => { if (id === chId) comp.refresh(); }));
+  subs.push(on('server', (id) => { if (id === sid) { comp.refresh(); rebuild(true); } }));
+  subs.push(on('channel', (id) => { if (id === chId) comp.refresh(); }));
   subs.push(on('rel', () => { if (isDm) comp.refresh(); }));
 
   load();
@@ -747,6 +768,7 @@ export function chatView(chId, opts = {}) {
     };
 
     async function send(extra = {}) {
+      if (bar.classList.contains('slowed')) { slowEl.classList.remove('nudge'); void slowEl.offsetWidth; slowEl.classList.add('nudge'); return; }
       let text = ta.value.trim();
       if (!text && !files.length && !extra.gif) return;
       let sendOpts = {};
@@ -788,6 +810,7 @@ export function chatView(chId, opts = {}) {
         const fl = pend.filter(p => p.id).map(p => ({ id: p.id, spoiler: p.spoiler || undefined, alt: p.alt || undefined }));
         if (!body && !fl.length && !extra.gif) return;
         await api('POST', `/channels/${chId}/messages`, { body, files: fl, gif: extra.gif, reply: replyTo && replyTo.id, noping: replyTo && !ping, silent: sendOpts.silent, nonce });
+        startSlow();
       } catch (x) {
         toast(x.message, true);
         if (c) c.list = c.list.filter(m => m !== temp);
@@ -844,12 +867,17 @@ export function chatView(chId, opts = {}) {
         items = [...custom, ...uni.slice(0, 10 - custom.length)];
       } else if (m[2] === '#') {
         items = server.channels.filter(c => c.kind !== 'thread' && c.name.toLowerCase().includes(q)).slice(0, 8)
-          .map(c => ({ glyph: icon(c.kind === 'voice' ? 'voice' : 'hash', 'sm'), label: c.name, dim: c.kind === 'voice' ? 'Voice' : '', insert: `#${c.name} ` }));
+          .filter(c => c.kind !== 'category').map(c => ({ glyph: icon({ voice: 'voice', news: 'megaphone', forum: 'forum', media: 'image' }[c.kind] || 'hash', 'sm'), label: c.name, dim: c.kind === 'voice' ? 'Voice' : '', insert: `#${c.name} ` }));
       } else {
         const pool = isDm ? dm.users : server.members;
         items = pool.map(user).filter(u => u.name.includes(q) || (u.display || '').toLowerCase().includes(q)).slice(0, 8)
-          .map(u => ({ glyph: avatar(u.id, 22), label: u.display, dim: '@' + u.name, insert: `@${u.name} ` }));
-        if (server && server.owner === S.me.id) for (const w of ['everyone', 'here']) if (w.startsWith(q)) items.push({ glyph: icon('at', 'sm'), label: '@' + w, dim: w === 'everyone' ? 'Everyone in the server' : 'Everyone online', insert: `@${w} ` });
+          .map(u => ({ glyph: avatar(u.id, 22), label: displayName(u.id, sid), dim: '@' + u.name, insert: `@${u.name} ` }));
+        if (server) {
+          const all = P('mentionEveryone');
+          for (const r of (server.roles || [])) if (r.id !== server.id && (r.ment || all) && r.name.toLowerCase().includes(q)) items.push({ glyph: h('i.role-dot', { style: { background: r.color || 'var(--text-3)' } }), label: '@' + r.name, dim: 'Role', insert: `@${r.name} ` });
+          if (all) for (const w of ['everyone', 'here']) if (w.startsWith(q)) items.push({ glyph: icon('at', 'sm'), label: '@' + w, dim: w === 'everyone' ? 'Everyone in the server' : 'Everyone online', insert: `@${w} ` });
+          items = items.slice(0, 10);
+        }
       }
       if (!items.length) return closeAc();
       ac = { items, sel: 0, start: pos - m[3].length - 1, end: pos, kind: m[2] };
@@ -930,6 +958,22 @@ export function chatView(chId, opts = {}) {
     }
 
     const bar = h('div.compose-bar', null, plusBtn, ta, gifBtn, emoBtn, micBtn, sendBtn);
+    const slowEl = h('span.slow-count');
+    let slowTimer = null;
+    function startSlow() {
+      const cur = S.channels.get(chId) || ch;
+      if (!server || !cur.slow || P('manageMessages') || P('manageChannels')) return;
+      let left = cur.slow;
+      clearInterval(slowTimer);
+      bar.classList.add('slowed');
+      bar.append(slowEl);
+      const tick = () => {
+        slowEl.textContent = slowText(left);
+        if (left-- <= 0) { clearInterval(slowTimer); bar.classList.remove('slowed'); slowEl.remove(); }
+      };
+      tick();
+      slowTimer = setInterval(tick, 1000);
+    }
     function syncEmpty() { bar.classList.toggle('empty', !ta.value.trim() && !files.length); }
     async function startRecording() {
       if (recorder) return;
@@ -956,7 +1000,15 @@ export function chatView(chId, opts = {}) {
       gate.remove();
       clear(gate);
       box.style.display = '';
-      if (d && isRequest(d)) {
+      const cur = S.channels.get(chId) || ch;
+      const sv = server && S.servers.get(sid);
+      if (sv && sv.pending === true && sv.rules) {
+        gate.append(h('div', null, 'Agree to the rules to start talking'), h('div.gate-acts', null, h('button.btn.small.primary', { onclick: () => import('./srv.js').then(m => m.rulesModal(sv)) }, 'Read rules')));
+      } else if (cur.kind === 'thread' && cur.archived) {
+        gate.append(h('div', null, 'This thread is closed'), (cur.owner === S.me.id || P('manageThreads')) ? h('div.gate-acts', null, h('button.btn.small', { onclick: () => api('PATCH', `/channels/${chId}`, { archived: false }) }, 'Reopen')) : null);
+      } else if (server && !canSend()) {
+        gate.append(h('div.dim', null, icon('lock', 'sm'), ' You can\'t send messages here'));
+      } else if (d && isRequest(d)) {
         const o = d.users.find(u => u !== S.me.id);
         gate.append(h('div', null, h('b', null, displayName(o)), ' wants to message you'),
           h('div.gate-acts', null,
@@ -971,11 +1023,12 @@ export function chatView(chId, opts = {}) {
     }
     refresh();
     loadEmoji();
+    ta.placeholder = server && (S.channels.get(chId) || ch).slow ? `Message ${label} · slowmode ${slowText((S.channels.get(chId) || ch).slow)}` : `Message ${label}`;
     requestAnimationFrame(grow);
     return {
       el, setReply, addFiles, refresh,
       focus: () => { if (matchMedia('(pointer: fine)').matches) ta.focus(); },
-      destroy: () => { unsubTyping(); if (recorder) recorder.stop(false); },
+      destroy: () => { unsubTyping(); clearInterval(slowTimer); if (recorder) recorder.stop(false); },
     };
   }
 }

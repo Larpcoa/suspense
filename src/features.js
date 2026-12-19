@@ -350,10 +350,14 @@ export const features = {
     // mention counts for server channels
     const mentions = {};
     const tag = `%<@${uid}>%`;
-    for (const s of servers) for (const c of s.channels) {
-      if (c.kind === 'voice' || !c.last || (reads[c.id] && reads[c.id] >= c.last)) continue;
-      const n = this.one(`SELECT COUNT(*) AS n FROM messages WHERE ch=? AND id>? AND author<>? AND (body LIKE ? OR (flags & ${F_EVERYONE})<>0)`, c.id, reads[c.id] || '', uid, tag).n;
+    for (const s of servers) {
+      const rtags = (this.ridsOf ? this.ridsOf(s.id, uid) : []).filter(r => r !== s.id).map(r => `%<@&${r}>%`);
+      const rq = rtags.map(() => ' OR body LIKE ?').join('');
+      for (const c of s.channels) {
+      if (c.kind === 'voice' || c.kind === 'category' || !c.last || (reads[c.id] && reads[c.id] >= c.last)) continue;
+      const n = this.one(`SELECT COUNT(*) AS n FROM messages WHERE ch=? AND id>? AND author<>? AND (body LIKE ?${rq} OR (flags & ${F_EVERYONE})<>0)`, c.id, reads[c.id] || '', uid, tag, ...rtags).n;
       if (n) mentions[c.id] = n;
+      }
     }
     const rel = {};
     for (const r of this.all('SELECT b, state FROM relations WHERE a=?', uid)) rel[r.b] = r.state;
@@ -384,7 +388,7 @@ export const features = {
     }
     let reply = null;
     if (m.reply) {
-      const r = this.one('SELECT id, author, body, att, kind FROM messages WHERE id=?', m.reply);
+      const r = this.one('SELECT id, author, body, att, kind, flags, poll FROM messages WHERE id=?', m.reply);
       reply = r ? { id: r.id, author: r.author, body: r.body.slice(0, 200), att: !!(r.att && r.att !== '[]'), flags: r.flags || 0, poll: r.poll ? { q: JSON.parse(r.poll).q } : null } : { id: m.reply, gone: true };
     }
     const out = {
@@ -776,9 +780,10 @@ export const features = {
     const chans = [...this.all("SELECT c.id FROM channels c JOIN members m ON m.sid=c.sid WHERE m.uid=? AND c.kind<>'voice'", me.id).map(r => r.id), ...this.myChannels(me.id)];
     if (!chans.length) return json({ messages: [], users: {} });
     const before = url.searchParams.get('before') || 'zzzzzzzzzzzz';
+    const rtags = this.one("SELECT name FROM sqlite_master WHERE name='mroles'") ? this.all('SELECT rid FROM mroles WHERE uid=?', me.id).map(r => `%<@&${r.rid}>%`) : [];
     const rows = this.all(`SELECT * FROM messages WHERE ch IN (${chans.map(() => '?').join(',')}) AND id<? AND author<>? AND kind='msg'
-      AND (body LIKE ? OR (flags & ${F_EVERYONE})<>0 OR ((flags & ${F_NOPING})=0 AND reply IN (SELECT id FROM messages WHERE author=?)))
-      ORDER BY id DESC LIMIT 30`, ...chans, before, me.id, `%<@${me.id}>%`, me.id);
+      AND (body LIKE ?${rtags.map(() => ' OR body LIKE ?').join('')} OR (flags & ${F_EVERYONE})<>0 OR ((flags & ${F_NOPING})=0 AND reply IN (SELECT id FROM messages WHERE author=?)))
+      ORDER BY id DESC LIMIT 30`, ...chans, before, me.id, `%<@${me.id}>%`, ...rtags, me.id);
     const messages = rows.map(m => this.msgOut(m));
     return json({ messages, users: this.usersFor(messages), more: rows.length === 30 });
   },

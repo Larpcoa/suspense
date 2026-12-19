@@ -127,6 +127,14 @@ export const servers = {
       if (b.poll && !p.has('polls')) forbid('You can\'t create polls here');
       if (b.voice && !p.has('voiceMsgs')) forbid('You can\'t send voice messages here');
       if (!p.has('embed')) b.noembed = true;
+      if (typeof b.body === 'string' && b.body.includes('<@&')) {
+        const all = p.has('mentionEveryone');
+        b.body = b.body.replace(/<@&([0-9a-z]{11})>/g, (m, rid) => {
+          const r = this.one('SELECT name, ment FROM roles WHERE id=? AND sid=?', rid, ch.sid);
+          if (!r) return '@deleted-role';
+          return (r.ment || all) ? m : '@' + r.name;
+        });
+      }
     }
     return features.postMessage.call(this, me, chId, b, opts);
   },

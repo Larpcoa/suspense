@@ -1,9 +1,11 @@
 // App shell: rail, sidebar, main pane, members, call stage, routing.
 import { h, icon, clear, logo, toast, initials, debounce, copyText, relTime } from './util.js';
 import { api, fileUrl } from './api.js';
-import { S, on, emit, user, displayName, isUnread, dmOther, voiceOf, dmTitle, isRequest, isIgnored, notifyLevel, isMuted, mentionsMe, pref, F_SILENT, putDm } from './state.js';
+import { S, on, emit, user, displayName, isUnread, dmOther, voiceOf, dmTitle, isRequest, isIgnored, notifyLevel, isMuted, mentionsMe, pref, F_SILENT, putDm, can, permsOf, rolesOf, nameStyle } from './state.js';
+import * as SV from './srv.js';
+import { channelPerms as _cp } from './perms.js';
 import { chatView, setChatSocket } from './chat.js';
-import { avatar, serverIcon, menu, popover, closePop, profileCard, setProfileActions, confirmModal } from './ui.js';
+import { avatar, serverIcon, menu, popover, closePop, profileCard, setProfileActions, confirmModal, formModal } from './ui.js';
 import { call, join, leave, toggleMute, toggleDeaf, toggleCam, toggleScreen, participants, isSpeaking, remoteTrack, ringtone, chime, userVolume, setUserVolume, initVoice } from './voice.js';
 import * as M from './modals.js';
 import { plain } from './markdown.js';
@@ -30,6 +32,8 @@ function parseRoute() {
   if (p[0] === 'dm' && p[1]) return { view: 'dm', ch: p[1], mid: p[2] || null };
   if (p[0] === 's' && p[1]) return { view: 'server', sid: p[1], ch: p[2] || null, mid: p[3] || null };
   if (p[0] === 'requests') return { view: 'requests' };
+  if (p[0] === 'explore') return { view: 'explore' };
+  if (p[0] === 'template' && p[1]) return { view: 'template', code: p[1] };
   return { view: 'home' };
 }
 
@@ -38,8 +42,9 @@ function lastChannel(sid) {
   const s = S.servers.get(sid);
   if (!s) return null;
   if (saved && s.channels.find(c => c.id === saved)) return saved;
-  const t = s.channels.find(c => c.kind === 'text');
-  return t ? t.id : (s.channels[0] && s.channels[0].id);
+  if (saved === 'guide') return 'guide';
+  const t = s.channels.find(c => c.kind === 'text') || s.channels.find(c => c.kind === 'news');
+  return t ? t.id : (s.channels.find(c => c.kind !== 'category') || {}).id || 'guide';
 }
 
 let pendingFocus = null;
@@ -47,7 +52,7 @@ function route() {
   const r = parseRoute();
   if (r.view === 'server') {
     if (!S.servers.has(r.sid)) return navigate('/', true);
-    const ch = r.ch && S.channels.get(r.ch) && S.channels.get(r.ch).sid === r.sid ? r.ch : lastChannel(r.sid);
+    const ch = r.ch === 'guide' ? 'guide' : r.ch && S.channels.get(r.ch) && S.channels.get(r.ch).sid === r.sid && S.channels.get(r.ch).kind !== 'category' ? r.ch : lastChannel(r.sid);
     if (ch !== r.ch) return navigate(`/s/${r.sid}/${ch}`, true);
     localStorage.setItem('suspense.last.' + r.sid, ch);
     localStorage.setItem('suspense.lastServer', r.sid);
@@ -110,6 +115,9 @@ export function startApp(socket) {
   on('raw:ring.stop', (m) => hideRing(m.ch));
   on('raw:ring.declined', (m) => { if (call.ch === m.ch) toast(`${displayName(m.uid)} declined the call`); });
   on('raw:error', (m) => toast(m.error, true));
+  on('event.start', (m) => { const e = m.event; if (e && (e.going || e.creator === S.me.id)) toast(`${e.name} is starting`); });
+  on('server', (sid) => { if (sid && sid === S.route.sid) { renderHead(); gateCheck(); if (view && view.refresh) view.refresh(); } });
+  on('channel', (id) => { if (id === S.route.ch && view && view.refresh) view.refresh(); });
 
   setProfileActions((uid) => {
     if (uid === S.me.id) return h('div.acts', null, h('button.btn', { onclick: () => { closePop(); M.userSettings(); } }, icon('edit', 'sm'), 'Edit profile'));
@@ -195,6 +203,103 @@ const serverMentions = (s) => isMuted(s.id) ? 0 : s.channels.reduce((n, c) => n 
 const chanUnread = (c) => c.kind !== 'voice' && !isMuted(c.id) && !isMuted(c.sid) && notifyLevel(c.id) !== 'none' && isUnread(c.id);
 
 // ---------- rail ----------
+// The rail order is a synced pref: server ids and folders { f, n, c, s: [ids] }.
+function railLayout() {
+  const saved = pref('rail');
+  const out = [], seen = new Set();
+  if (Array.isArray(saved)) for (const e of saved) {
+    if (typeof e === 'string') { if (S.servers.has(e) && !seen.has(e)) { out.push(e); seen.add(e); } }
+    else if (e && e.f && Array.isArray(e.s)) { const ids = e.s.filter(id => S.servers.has(id) && !seen.has(id)); ids.forEach(id => seen.add(id)); if (ids.length) out.push({ ...e, s: ids }); }
+  }
+  for (const id of S.servers.keys()) if (!seen.has(id)) out.push(id);
+  return out;
+}
+const saveRail = (layout) => { S.prefs.rail = JSON.stringify(layout); railSig = ''; renderRail(); api('PUT', '/prefs', { k: 'rail', v: layout }).catch(x => toast(x.message, true)); };
+const openFolders = () => new Set(JSON.parse(localStorage.getItem('suspense.folders') || '[]'));
+function toggleFolder(id) {
+  const o = openFolders();
+  o.has(id) ? o.delete(id) : o.add(id);
+  localStorage.setItem('suspense.folders', JSON.stringify([...o]));
+  const el = els.rail.querySelector(`.rail-folder[data-folder="${id}"]`);
+  if (el) { railSig = ''; renderRail(); }
+}
+function folderMenu(anchor, f) {
+  menu(anchor, [
+    { label: 'Folder settings', icon: 'edit', run: () => {
+      const name = h('input.input', { value: f.n || '', maxLength: 32, placeholder: 'Folder' });
+      let color = f.c || '#6b7cff';
+      const sws = h('div.swatches.small');
+      const draw = () => { clear(sws); for (const c of ['#6b7cff', '#ff5a36', '#f59e0b', '#34c06b', '#22d3ee', '#a855f7', '#ec4899', '#94a3b8']) sws.append(h('button' + (c === color ? '.on' : ''), { type: 'button', style: { background: c }, onclick: () => { color = c; draw(); } })); };
+      draw();
+      formModal({ title: 'Folder', fields: [h('label.field', null, h('span', null, 'Name'), name), h('div.field', null, h('span', null, 'Color'), sws)],
+        submit: async (form, close) => { saveRail(railLayout().map(e => e.f === f.f ? { ...e, n: name.value.trim(), c: color } : e)); close(); } });
+    } },
+    { label: 'Ungroup', icon: 'x', run: () => saveRail(railLayout().flatMap(e => e.f === f.f ? e.s : [e])) },
+  ], { place: 'right-start' });
+}
+function wireRailDrag(list) {
+  let drag = null;
+  const marks = () => list.querySelectorAll('.r-before, .r-merge').forEach(x => x.classList.remove('r-before', 'r-merge'));
+  list.addEventListener('dragstart', (e) => {
+    const el = e.target.closest('[data-rdrag]');
+    if (!el) return;
+    e.stopPropagation();
+    drag = el.dataset.rdrag;
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData('text/plain', drag);
+    requestAnimationFrame(() => el.classList.add('dragging'));
+  });
+  list.addEventListener('dragend', () => { list.querySelectorAll('.dragging').forEach(x => x.classList.remove('dragging')); marks(); drag = null; });
+  const target = (e) => {
+    let el = e.target.closest('[data-rdrag]');
+    if (!el || el.dataset.rdrag === drag) return null;
+    if (el.dataset.rdrag.startsWith('f:') && el.contains(list.querySelector(`[data-rdrag="${drag}"]`)) && !e.target.closest('.folder-btn')) return null;
+    const r = (el.querySelector('.rail-btn') || el).getBoundingClientRect();
+    const y = (e.clientY - r.top) / r.height;
+    const merge = !drag.startsWith('f:') && y > 0.28 && y < 0.72;
+    return { el, id: el.dataset.rdrag, merge, after: y >= 0.72 };
+  };
+  list.addEventListener('dragover', (e) => {
+    if (!drag) return;
+    const t = target(e);
+    marks();
+    if (!t) return;
+    e.preventDefault();
+    (t.merge ? t.el : t.el).classList.add(t.merge ? 'r-merge' : 'r-before');
+  });
+  list.addEventListener('drop', (e) => {
+    if (!drag) return;
+    const t = target(e);
+    marks();
+    if (!t) return;
+    e.preventDefault();
+    let L = railLayout();
+    // take the dragged thing out
+    let moving;
+    if (drag.startsWith('f:')) { const i = L.findIndex(x => x.f === drag.slice(2)); moving = L[i]; L.splice(i, 1); }
+    else { moving = drag; L = L.map(x => typeof x === 'string' ? x : { ...x, s: x.s.filter(id => id !== drag) }).filter(x => x === drag ? false : typeof x === 'string' || x.s.length); }
+    const tid = t.id.startsWith('f:') ? t.id.slice(2) : t.id;
+    const inFolder = (sid) => L.find(x => typeof x !== 'string' && x.s.includes(sid));
+    if (t.merge) {
+      if (t.id.startsWith('f:')) { L = L.map(x => x.f === tid ? { ...x, s: [...x.s, moving] } : x); }
+      else {
+        const host = inFolder(tid);
+        if (host) host.s.splice(host.s.indexOf(tid) + 1, 0, moving);
+        else { const i = L.indexOf(tid); L.splice(i, 1, { f: Math.random().toString(36).slice(2, 10), n: '', c: '#6b7cff', s: [tid, moving] }); }
+      }
+    } else {
+      const host = !t.id.startsWith('f:') && inFolder(tid);
+      if (host && typeof moving === 'string') host.s.splice(host.s.indexOf(tid) + (t.after ? 1 : 0), 0, moving);
+      else {
+        let i = t.id.startsWith('f:') ? L.findIndex(x => x.f === tid) : L.findIndex(x => x === tid || (typeof x !== 'string' && x.s.includes(tid)));
+        if (i < 0) i = L.length; else if (t.after) i++;
+        L.splice(i, 0, moving);
+      }
+    }
+    saveRail(L);
+  });
+}
+
 let railSig = '', railSeen = new Set();
 function renderRail() {
   const r = els.rail;
@@ -204,7 +309,7 @@ function renderRail() {
   const reqs = [...S.dms.values()].filter(isRequest).length;
   const pendingFriends = Object.values(S.rel).filter(x => x === 'in').length;
   const sig = JSON.stringify([dmAlerts.map(d => [d.id, S.dmUnread[d.id], d.group ? d.icon : user(dmOther(d)).avatar]), reqs + pendingFriends,
-    servers.map(s => [s.id, s.name, s.icon, serverMentions(s), !!(call.ch && s.channels.some(c => c.id === call.ch))])]);
+    servers.map(s => [s.id, s.name, s.icon, serverMentions(s), !!(call.ch && s.channels.some(c => c.id === call.ch))]), S.prefs.rail, localStorage.getItem('suspense.folders')]);
   if (sig !== railSig) {
     railSig = sig;
     clear(r);
@@ -220,7 +325,7 @@ function renderRail() {
         h('span.rail-badge', null, S.dmUnread[d.id] > 99 ? '99+' : S.dmUnread[d.id])));
     }
     list.append(h('div.rail-sep'));
-    for (const s of servers) {
+    const serverItem = (s) => {
       const mentions = serverMentions(s);
       const voiceHere = call.ch && s.channels.some(c => c.id === call.ch);
       seen.add(s.id);
@@ -229,18 +334,34 @@ function renderRail() {
         onclick: () => navigate(`/s/${s.id}`),
         oncontextmenu: (e) => { e.preventDefault(); serverMenu(btn, s, 'right-start'); },
       }, serverIcon(s));
-      list.append(h('div.rail-item' + (railSeen.size && !railSeen.has(s.id) ? '.enter' : '') + (isMuted(s.id) ? '.muted' : ''), { dataset: { sid: s.id } }, btn,
-        mentions ? h('span.rail-badge', null, mentions) : voiceHere ? h('span.rail-badge', { style: { background: 'var(--ok)', minWidth: '10px', height: '10px', padding: 0 } }) : null));
+      return h('div.rail-item' + (railSeen.size && !railSeen.has(s.id) ? '.enter' : '') + (isMuted(s.id) ? '.muted' : ''), { dataset: { sid: s.id, rdrag: s.id }, draggable: true }, btn,
+        mentions ? h('span.rail-badge', null, mentions) : voiceHere ? h('span.rail-badge', { style: { background: 'var(--ok)', minWidth: '10px', height: '10px', padding: 0 } }) : null);
+    };
+    for (const e of railLayout()) {
+      if (typeof e === 'string') { const sv = S.servers.get(e); if (sv) list.append(serverItem(sv)); continue; }
+      const svs = e.s.map(id => S.servers.get(id)).filter(Boolean);
+      if (!svs.length) continue;
+      const open = openFolders().has(e.f);
+      const n = svs.reduce((a, sv) => a + serverMentions(sv), 0);
+      const unread = svs.some(sv => !isMuted(sv.id) && sv.channels.some(chanUnread));
+      const fbtn = h('button.rail-btn.folder-btn', { title: e.n || 'Folder', style: { '--fc': e.c || '#6b7cff' }, onclick: () => toggleFolder(e.f), oncontextmenu: (ev) => { ev.preventDefault(); folderMenu(fbtn, e); } },
+        open ? icon('folder') : h('span.mini-grid', null, svs.slice(0, 4).map(sv => serverIcon(sv, 18))));
+      list.append(h('div.rail-folder' + (open ? '.open' : '') + (unread && !open ? '.unread' : ''), { dataset: { folder: e.f, rdrag: 'f:' + e.f }, draggable: true, style: { '--fc': e.c || '#6b7cff' } },
+        h('div.rail-item', null, fbtn, n && !open ? h('span.rail-badge', null, n) : null),
+        h('div.folder-body', null, h('div.folder-inner', null, svs.map(serverItem)))));
     }
+    wireRailDrag(list);
     railSeen = seen;
     const add = h('button.rail-btn.ghost', { title: 'Add a server', onclick: () => menu(add, [
       { label: 'Create a server', icon: 'plus', run: () => M.createServer(navigate) },
       { label: 'Join a server', icon: 'link', run: () => M.joinServer(navigate) },
     ], { place: 'right-start' }) }, icon('plus'));
-    list.append(h('div.rail-item', null, add));
+    list.append(h('div.rail-item', null, add),
+      h('div.rail-item', { dataset: { explore: '1' } }, h('button.rail-btn.ghost', { title: 'Explore', onclick: () => navigate('/explore') }, icon('compass'))));
     r.append(home, h('div.rail-scroll', null, list));
   }
-  r.querySelector('[data-home]').classList.toggle('active', S.route.view !== 'server');
+  r.querySelector('[data-home]').classList.toggle('active', !['server', 'explore', 'template'].includes(S.route.view));
+  r.querySelector('[data-explore]')?.classList.toggle('active', S.route.view === 'explore');
   r.querySelectorAll('.rail-item[data-sid]').forEach(it => {
     const s = S.servers.get(it.dataset.sid);
     const active = S.route.view === 'server' && S.route.sid === it.dataset.sid;
@@ -251,12 +372,18 @@ function renderRail() {
 
 function serverMenu(anchor, s, place = 'bottom-start') {
   const owner = s.owner === S.me.id;
+  const P = permsOf(s.id);
+  const settings = P.has('manageServer') || P.has('manageRoles') || P.has('kick') || P.has('viewInsights') || P.has('manageEmoji');
   menu(anchor, [
-    { label: 'Invite people', icon: 'users', run: () => M.invite(s) },
+    P.has('createInvite') ? { label: 'Invite people', icon: 'userPlus', run: () => M.invite(s) } : null,
+    settings ? { label: 'Server settings', icon: 'gear', run: () => M.serverSettings(s, navigate) } : null,
+    P.has('manageChannels') ? { label: 'Create channel', icon: 'plus', run: () => SV.createChannel(s, 'text', navigate) } : null,
+    P.has('manageChannels') ? { label: 'Create category', icon: 'folder', run: () => SV.createCategory(s) } : null,
+    { label: 'Events', icon: 'calendar', run: () => SV.eventsModal(s, navigate) },
+    '-',
     { label: 'Mark as read', icon: 'check', run: () => markServerRead(s) },
     { label: 'Notification settings', icon: 'bell', run: () => notifyMenu(anchor, s.id, 'server', place) },
-    owner ? { label: 'Server settings', icon: 'gear', run: () => M.serverSettings(s, navigate) } : null,
-    owner ? { label: 'Create channel', icon: 'plus', run: () => M.createChannel(s, 'text', navigate) } : null,
+    { label: 'Change nickname', icon: 'edit', run: () => SV.nickModal(s, S.me.id) },
     { label: 'Custom emoji', icon: 'smile', run: () => M.serverSettings(s, navigate, 'emoji') },
     devMode() ? { label: 'Copy server ID', icon: 'hashId', run: () => copyText(s.id) } : null,
     '-',
@@ -266,22 +393,78 @@ function serverMenu(anchor, s, place = 'bottom-start') {
 }
 
 function channelMenu(anchor, s, c, place = 'right-start') {
-  const owner = s.owner === S.me.id || (c.kind === 'thread' && c.owner === S.me.id);
+  const manage = c.kind === 'thread' ? (c.owner === S.me.id || can(s.id, 'manageThreads', c.id)) : can(s.id, 'manageChannels', c.id);
+  const isCat = c.kind === 'category';
   menu(anchor, [
-    c.kind !== 'voice' ? { label: 'Mark as read', icon: 'check', run: () => api('POST', `/channels/${c.id}/read`, { id: c.last }) } : null,
-    c.kind !== 'voice' ? { label: 'Notification settings', icon: 'bell', run: () => notifyMenu(anchor, c.id, c.kind === 'thread' ? 'thread' : 'channel', place) } : null,
-    { label: 'Copy link', icon: 'link', run: () => copyText(`${location.origin}/s/${s.id}/${c.id}`) },
-    devMode() ? { label: 'Copy channel ID', icon: 'hashId', run: () => copyText(c.id) } : null,
-    owner ? '-' : null,
-    owner ? { label: c.kind === 'thread' ? 'Edit thread' : 'Edit channel', icon: 'gear', run: () => M.channelSettings(c) } : null,
+    !isCat && c.kind !== 'voice' ? { label: 'Mark as read', icon: 'check', run: () => api('POST', `/channels/${c.id}/read`, { id: c.last }) } : null,
+    isCat ? { label: 'Mark as read', icon: 'check', run: () => s.channels.filter(x => x.cat === c.id && isUnread(x.id)).forEach(x => api('POST', `/channels/${x.id}/read`, { id: x.last }).catch(() => {})) } : null,
+    !isCat && c.kind !== 'voice' ? { label: 'Notification settings', icon: 'bell', run: () => notifyMenu(anchor, c.id, c.kind === 'thread' ? 'thread' : 'channel', place) } : null,
+    isCat ? { label: collapsed(c.id) ? 'Expand' : 'Collapse', icon: 'down', run: () => toggleCat(c.id) } : null,
+    !isCat ? { label: 'Copy link', icon: 'link', run: () => copyText(`${location.origin}/s/${s.id}/${c.id}`) } : null,
+    c.kind === 'news' ? { label: 'Follow', icon: 'megaphone', run: () => SV.followModal(c) } : null,
+    devMode() ? { label: 'Copy ID', icon: 'hashId', run: () => copyText(c.id) } : null,
+    manage ? '-' : null,
+    manage && !isCat && c.kind !== 'thread' ? { label: 'Move to', icon: 'folder', run: () => SV.moveToMenu(anchor, s, c) } : null,
+    manage && isCat ? { label: 'Create channel', icon: 'plus', run: () => SV.createChannel(s, 'text', navigate, c.id) } : null,
+    manage ? { label: c.kind === 'thread' ? 'Edit thread' : isCat ? 'Edit category' : 'Edit channel', icon: 'gear', run: () => M.channelSettings(c) } : null,
   ], { place });
+}
+
+const collapsedSet = () => new Set(JSON.parse(localStorage.getItem('suspense.collapsed') || '[]'));
+const collapsed = (id) => collapsedSet().has(id);
+function toggleCat(id) {
+  const c = collapsedSet();
+  c.has(id) ? c.delete(id) : c.add(id);
+  localStorage.setItem('suspense.collapsed', JSON.stringify([...c]));
+  const g = els.sideBody && els.sideBody.querySelector(`.cat-group[data-cat="${id}"]`);
+  if (g) g.classList.toggle('closed', c.has(id));
+}
+
+// Drag a channel onto another channel (drops before it) or onto a category label (drops at its end).
+function wireDrag(body, s) {
+  let dragId = null;
+  const clearMarks = () => body.querySelectorAll('.drop-before, .drop-into').forEach(x => x.classList.remove('drop-before', 'drop-into'));
+  body.addEventListener('dragstart', (e) => {
+    const el = e.target.closest('[data-drag]');
+    if (!el) return;
+    dragId = el.dataset.drag;
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData('text/plain', dragId);
+    requestAnimationFrame(() => el.classList.add('dragging'));
+  });
+  body.addEventListener('dragend', (e) => { e.target.closest && e.target.closest('[data-drag]')?.classList.remove('dragging'); clearMarks(); dragId = null; });
+  body.addEventListener('dragover', (e) => {
+    if (!dragId) return;
+    const el = e.target.closest('[data-drag]');
+    if (!el || el.dataset.drag === dragId) return;
+    e.preventDefault();
+    clearMarks();
+    const dragged = S.channels.get(dragId), target = S.channels.get(el.dataset.drag);
+    if (!dragged || !target) return;
+    if (target.kind === 'category' && dragged.kind !== 'category') el.classList.add('drop-into');
+    else if (dragged.kind === 'category' && target.kind !== 'category') return;
+    else el.classList.add('drop-before');
+  });
+  body.addEventListener('drop', (e) => {
+    if (!dragId) return;
+    const el = e.target.closest('[data-drag]');
+    clearMarks();
+    if (!el || el.dataset.drag === dragId) return;
+    e.preventDefault();
+    const dragged = S.channels.get(dragId), target = S.channels.get(el.dataset.drag);
+    if (!dragged || !target) return;
+    if (dragged.kind === 'category') { if (target.kind === 'category') SV.moveTo(s, dragged, null, target.id); return; }
+    if (target.kind === 'category') SV.moveTo(s, dragged, target.id);
+    else SV.moveTo(s, dragged, target.cat || null, target.id);
+  });
 }
 
 // ---------- sidebar ----------
 let sideKey = '';
 function renderSide() {
   const r = S.route;
-  const key = r.view === 'server' ? 's:' + r.sid + ':' + (S.servers.get(r.sid) || {}).name : 'dm';
+  const sv = S.servers.get(r.sid) || {};
+  const key = r.view === 'server' ? 's:' + r.sid + ':' + sv.name + ':' + sv.banner + ':' + sv.tag + ':' + sv.tagcolor : 'dm';
   if (key === sideKey && els.sideBody) { renderSideLists(); return; }
   sideKey = key;
   sideSig = '';
@@ -289,7 +472,8 @@ function renderSide() {
   clear(side);
   if (r.view === 'server') {
     const s = S.servers.get(r.sid);
-    const head = h('button.side-head', { onclick: () => serverMenu(head, s) }, h('span.grow', null, s.name), icon('down', 'sm'));
+    const head = h('button.side-head' + (s.banner ? '.has-banner' : ''), { onclick: () => serverMenu(head, s), style: s.banner ? { '--banner': `url(${fileUrl(s.banner)})` } : {} },
+      h('span.grow', null, s.name), s.tag ? h('span.stag', { style: { '--tc': s.tagcolor || 'var(--accent)' } }, s.tag) : null, icon('down', 'sm'));
     side.append(head);
   } else {
     side.append(h('div.side-head', null, h('span.grow', null, 'Messages'),
@@ -314,7 +498,7 @@ function renderSideLists() {
   if (r.view === 'server') {
     const s = S.servers.get(r.sid);
     if (!s) return;
-    sig = JSON.stringify([s.id, s.owner === S.me.id, s.channels.map(c => [c.id, c.name, c.kind, c.parent, S.mentions[c.id] || 0, isMuted(c.id)]),
+    sig = JSON.stringify([s.id, [...permsOf(s.id)].length, !!s.rules, (s.welcome || {}).items, (s.events || []).map(e => [e.id, e.live]), s.channels.map(c => [c.id, c.name, c.kind, c.parent, c.cat, c.ow, c.nsfw, c.archived, S.mentions[c.id] || 0, isMuted(c.id)]),
       s.channels.filter(c => c.kind === 'voice').map(c => participants(c.id).map(p => [p.cid, displayName(p.uid), user(p.uid).avatar, p.muted, p.deaf, p.video, p.screen]))]);
   } else {
     const dms = sortedDms();
@@ -329,27 +513,38 @@ function renderSideLists() {
     clear(body);
     if (r.view === 'server') {
       const s = S.servers.get(r.sid);
-      const owner = s.owner === S.me.id;
-      const group = (label, kind, list) => {
-        const g = h('div.side-group', null, h('div.side-label', null, h('span', null, label),
-          owner ? h('button', { title: `Create ${kind} channel`, onclick: () => M.createChannel(s, kind, navigate) }, icon('plus', 'sm')) : null));
-        for (const c of list) {
-          g.append(...channelRow(s, c, owner, !!prevSig));
-          if (c.kind === 'text') {
-            const threads = s.channels.filter(t => t.kind === 'thread' && t.parent === c.id)
-              .sort((a, b) => (b.last || b.id).localeCompare(a.last || a.id)).slice(0, 6);
-            if (threads.length) {
-              const tg = h('div.thread-rows');
-              for (const t of threads) tg.append(h('button.chan.thread-row' + (isMuted(t.id) ? '.muted' : ''), { dataset: { ch: t.id }, onclick: () => navigate(`/s/${s.id}/${t.id}`), oncontextmenu: (e) => { e.preventDefault(); channelMenu(e.currentTarget, s, t); } },
-                h('i.branch'), h('span.name', null, t.name), S.mentions[t.id] ? h('span.count', null, S.mentions[t.id]) : null));
-              g.append(tg);
-            }
+      const manage = can(s.id, 'manageChannels');
+      const top = h('div.side-group.side-top');
+      const live = (s.events || []).filter(e => e.live).length;
+      if ((s.welcome && s.welcome.items && s.welcome.items.length) || s.rules) top.append(h('button.chan', { dataset: { ch: 'guide' }, onclick: () => navigate(`/s/${s.id}/guide`) }, h('span.ci', null, icon('compass')), h('span.name', null, 'Server guide')));
+      top.append(h('button.chan' + (live ? '.live-ev' : ''), { onclick: () => SV.eventsModal(s, navigate) }, h('span.ci', null, icon('calendar')), h('span.name', null, live ? 'Event happening now' : (s.events || []).length ? `${s.events.length} event${s.events.length > 1 ? 's' : ''}` : 'Events'), live ? h('span.count.ok', null, 'LIVE') : null));
+      body.append(top);
+      const chans = s.channels.filter(c => c.kind !== 'thread');
+      const rowsFor = (c) => {
+        const out = channelRow(s, c, manage, !!prevSig);
+        if (['text', 'news'].includes(c.kind)) {
+          const threads = s.channels.filter(t => t.kind === 'thread' && t.parent === c.id && !t.archived)
+            .sort((a, b) => (b.last || b.id).localeCompare(a.last || a.id)).slice(0, 6);
+          if (threads.length) {
+            const tg = h('div.thread-rows');
+            for (const t of threads) tg.append(h('button.chan.thread-row' + (isMuted(t.id) ? '.muted' : ''), { dataset: { ch: t.id }, onclick: () => navigate(`/s/${s.id}/${t.id}`), oncontextmenu: (e) => { e.preventDefault(); channelMenu(e.currentTarget, s, t); } },
+              h('i.branch'), h('span.name', null, t.name), S.mentions[t.id] ? h('span.count', null, S.mentions[t.id]) : null));
+            out.push(tg);
           }
         }
-        body.append(g);
+        return out;
       };
-      group('Text', 'text', s.channels.filter(c => c.kind === 'text'));
-      group('Voice', 'voice', s.channels.filter(c => c.kind === 'voice'));
+      const loose = chans.filter(c => c.kind !== 'category' && !c.cat);
+      if (loose.length) body.append(h('div.side-group', null, ...loose.flatMap(rowsFor)));
+      for (const cat of chans.filter(c => c.kind === 'category')) {
+        const kids = chans.filter(c => c.cat === cat.id);
+        const label = h('div.side-label.cat-label' + (kids.some(chanUnread) ? '.unread' : ''), { draggable: manage, dataset: { drag: cat.id }, onclick: () => toggleCat(cat.id), oncontextmenu: (e) => { e.preventDefault(); channelMenu(e.currentTarget, s, cat); } },
+          icon('down', 'sm chev'), h('span', null, cat.name),
+          manage ? h('button', { title: 'Create channel', onclick: (e) => { e.stopPropagation(); SV.createChannel(s, 'text', navigate, cat.id); } }, icon('plus', 'sm')) : null);
+        body.append(h('div.side-group.cat-group' + (collapsed(cat.id) ? '.closed' : ''), { dataset: { cat: cat.id } }, label,
+          h('div.cat-body', null, h('div.cat-inner', null, ...kids.flatMap(rowsFor)))));
+      }
+      if (manage) wireDrag(body, s);
     } else {
       const g = h('div.side-group');
       const pend = Object.values(S.rel).filter(x => x === 'in').length;
@@ -401,21 +596,24 @@ function dmMenu(anchor, d) {
   ], { place: 'right-start' });
 }
 
-function channelRow(s, c, owner, animate) {
+function channelRow(s, c, manage, animate) {
   const rows = [];
-  const tools = h('span.tools', null, h('span', { title: 'Channel options', onclick: (e) => { e.stopPropagation(); channelMenu(e.currentTarget, s, c); } }, icon(owner ? 'gear' : 'bell', 'sm')));
-  if (c.kind === 'text') {
+  const tools = h('span.tools', null, h('span', { title: 'Channel options', onclick: (e) => { e.stopPropagation(); channelMenu(e.currentTarget, s, c); } }, icon(manage ? 'gear' : 'bell', 'sm')));
+  const priv = (c.ow || (c.cat && (S.channels.get(c.cat) || {}).ow) || []).some(o => o.t === 'role' && o.id === s.id && (o.deny || '').split(',').includes('view'));
+  const drag = manage ? { draggable: true } : {};
+  if (c.kind !== 'voice') {
     const m = isMuted(c.id) ? 0 : S.mentions[c.id];
-    rows.push(h('button.chan' + (isMuted(c.id) ? '.muted' : ''), { dataset: { ch: c.id }, onclick: () => navigate(`/s/${s.id}/${c.id}`), oncontextmenu: (e) => { e.preventDefault(); channelMenu(e.currentTarget, s, c); } },
-      icon('hash'), h('span.name', null, c.name),
+    rows.push(h('button.chan' + (isMuted(c.id) ? '.muted' : ''), { ...drag, dataset: { ch: c.id, drag: c.id }, onclick: () => navigate(`/s/${s.id}/${c.id}`), oncontextmenu: (e) => { e.preventDefault(); channelMenu(e.currentTarget, s, c); } },
+      h('span.ci', null, icon(SV.KIND_ICON[c.kind] || 'hash'), priv ? icon('lock', 'lockb') : null), h('span.name', null, c.name),
       m ? h('span.count', null, m) : null, tools));
   } else {
     const ps = participants(c.id);
     rows.push(h('button.chan', {
-      dataset: { ch: c.id },
-      onclick: () => { navigate(`/s/${s.id}/${c.id}`); if (call.ch !== c.id) join(c.id); },
+      ...drag,
+      dataset: { ch: c.id, drag: c.id },
+      onclick: () => { if (!can(s.id, 'connect', c.id)) return toast('You can\'t join that channel', true); navigate(`/s/${s.id}/${c.id}`); if (call.ch !== c.id) join(c.id); },
       oncontextmenu: (e) => { e.preventDefault(); channelMenu(e.currentTarget, s, c); },
-    }, icon('voice'), h('span.name', null, c.name), owner ? tools : null));
+    }, h('span.ci', null, icon('voice'), priv ? icon('lock', 'lockb') : null), h('span.name', null, c.name), manage ? tools : null));
     if (ps.length) {
       const list = h('div.voice-users');
       for (const p of ps) {
@@ -423,7 +621,7 @@ function channelRow(s, c, owner, animate) {
         const av = avatar(p.uid, 24);
         av.dataset.cid = p.cid;
         if (isSpeaking(p.cid)) av.classList.add('speaking');
-        list.append(h('div.voice-user' + (animate && !seenVoice.has(p.cid) ? '.enter' : ''), { onclick: (e) => profileCard(e.currentTarget, p.uid) }, av, h('span.name', null, displayName(p.uid)),
+        list.append(h('div.voice-user' + (animate && !seenVoice.has(p.cid) ? '.enter' : ''), { onclick: (e) => profileCard(e.currentTarget, p.uid) }, av, h('span.name', null, displayName(p.uid, s.id)),
           h('span.flags', null,
             p.screen ? h('span.live', null, 'LIVE') : null,
             p.video ? icon('video') : null,
@@ -499,8 +697,28 @@ function renderMain() {
     main.append(view.el);
     return;
   }
+  const simple = (el) => { el.classList.add('view-enter'); view = { el, destroy() {} }; main.append(h('div.main-scroll.scroll', null, el)); };
+  if (r.view === 'explore') return simple(SV.discoverView(navigate));
+  if (r.view === 'template') return simple(SV.templateView(r.code, navigate));
+  if (r.ch === 'guide') { gateCheck(); return simple(SV.guideView(S.servers.get(r.sid), navigate)); }
   const c = S.channels.get(r.ch);
   if (!c) return;
+  const nsfwOf = c.nsfw || (c.kind === 'thread' && (S.channels.get(c.parent) || {}).nsfw);
+  if (nsfwOf && !localStorage.getItem('suspense.age.' + (c.kind === 'thread' ? c.parent : c.id))) {
+    const el = h('div.age-gate', null, h('div.age-ic', null, '18+'), h('h2', null, 'Age-restricted channel'), h('p.dim', null, 'This channel may have content that isn\'t for everyone.'),
+      h('div.row-btns', null, h('button.btn', { onclick: () => navigate(S.route.sid ? `/s/${S.route.sid}/guide` : '/') }, 'Nope'),
+        h('button.btn.primary', { onclick: () => { localStorage.setItem('suspense.age.' + (c.kind === 'thread' ? c.parent : c.id), '1'); renderMain(); } }, 'I\'m 18 or older')));
+    return simple(el);
+  }
+  if (c.kind === 'forum' || c.kind === 'media') {
+    gateCheck();
+    const el = SV.forumView(c, navigate);
+    el.classList.add('view-enter');
+    view = { el, destroy() {}, refresh: el.refresh };
+    main.append(h('div.main-scroll.scroll', null, el));
+    return;
+  }
+  if (r.view === 'server') gateCheck();
   els.stageWrap = h('div', { style: { display: 'contents' } });
   main.append(els.stageWrap);
   if (c.kind === 'voice') { renderStage(); return; }
@@ -539,6 +757,9 @@ function renderHead() {
   head.append(h('button.icon-btn.menu-toggle', { title: 'Menu', onclick: () => els.app.classList.toggle('drawer') }, icon('menu')));
   if (r.view === 'home') { head.append(h('div.title', null, icon('users'), h('span', null, 'Friends')), h('div.spacer'), headTools({})); return; }
   if (r.view === 'requests') { head.append(h('div.title', null, icon('inbox'), h('span', null, 'Message requests')), h('div.spacer'), headTools({})); return; }
+  if (r.view === 'explore') { head.append(h('div.title', null, icon('compass'), h('span', null, 'Explore')), h('div.spacer'), headTools({ search: false })); return; }
+  if (r.view === 'template') { head.append(h('div.title', null, icon('template'), h('span', null, 'Server template')), h('div.spacer')); return; }
+  if (r.ch === 'guide') { const s = S.servers.get(r.sid); head.append(h('div.title', null, icon('compass'), h('span', null, 'Server guide')), h('div.spacer'), headTools({ sid: s.id, notify: s.id, notifyKind: 'server' })); return; }
   const c = S.channels.get(r.ch);
   if (!c) return;
   if (c.kind === 'dm') {
@@ -564,15 +785,18 @@ function renderHead() {
   if (c.kind === 'thread') {
     const parent = S.channels.get(c.parent);
     head.append(h('div.title.crumbs', null,
-      parent ? h('a', { onclick: () => navigate(`/s/${c.sid}/${parent.id}`) }, icon('hash'), parent.name) : null,
+      parent ? h('a', { onclick: () => navigate(`/s/${c.sid}/${parent.id}`) }, icon(SV.KIND_ICON[parent.kind] || 'hash'), parent.name) : null,
       h('span.sep', null, '›'), icon('thread'), h('span', null, c.name)),
       h('div.spacer'),
-      headTools({ pins: c.id, notify: c.id, notifyKind: 'thread', members: true, sid: c.sid }));
+      headTools({ pins: c.id, notify: c.id, notifyKind: 'thread', members: true, sid: c.sid }, (c.owner === S.me.id || can(c.sid, 'manageThreads', c.id)) ? [h('button.icon-btn', { title: 'Thread settings', onclick: () => M.channelSettings(c) }, icon('gear'))] : []));
     return;
   }
-  head.append(h('div.title', null, icon(c.kind === 'voice' ? 'voice' : 'hash'), h('span', null, c.name)),
-    c.topic ? h('div.topic', { title: c.topic }, c.topic) : h('div.spacer'),
-    c.kind === 'voice' ? h('div.acts') : headTools({ pins: c.id, notify: c.id, notifyKind: 'channel', members: true, sid: c.sid }));
+  const extra = [];
+  if (c.kind === 'news') extra.push(h('button.btn.small.follow-btn', { onclick: () => SV.followModal(c) }, icon('megaphone', 'sm'), 'Follow'));
+  if (c.slow) extra.push(h('span.slow-chip', { title: `Slowmode: one message every ${c.slow}s` }, icon('clock', 'sm'), c.slow >= 60 ? Math.round(c.slow / 60) + 'm' : c.slow + 's'));
+  head.append(h('div.title', null, icon(SV.KIND_ICON[c.kind] || 'hash'), h('span', null, c.name), c.nsfw ? h('span.nsfw-tag', null, '18+') : null),
+    c.topic && c.kind !== 'forum' && c.kind !== 'media' ? h('div.topic', { title: c.topic }, c.topic) : h('div.spacer'),
+    c.kind === 'voice' ? h('div.acts') : headTools({ pins: c.kind === 'forum' || c.kind === 'media' ? null : c.id, notify: c.id, notifyKind: 'channel', members: c.kind !== 'forum' && c.kind !== 'media', sid: c.sid, search: c.kind === 'forum' || c.kind === 'media' ? false : undefined }, extra));
 }
 
 // ---------- members ----------
@@ -582,26 +806,72 @@ function renderMembers() {
   const r = S.route;
   const c = r.ch && S.channels.get(r.ch);
   const d = c && c.kind === 'dm' ? S.dms.get(c.id) : null;
-  const show = membersOpen && c && ((r.view === 'server' && (c.kind === 'text' || c.kind === 'thread')) || (d && d.group));
+  const show = membersOpen && c && ((r.view === 'server' && ['text', 'news', 'thread'].includes(c.kind)) || (d && d.group));
   box.style.display = show ? '' : 'none';
   els.app.classList.toggle('show-members', !!show);
   if (!show) return;
   clear(box);
   const s = r.view === 'server' ? S.servers.get(r.sid) : null;
-  const ids = (s ? s.members : d.users).slice().sort((a, b) => displayName(a).localeCompare(displayName(b)));
+  let ids = (s ? s.members : d.users).slice();
+  if (s && c.kind !== 'thread') ids = ids.filter(uid => uid === s.owner || SV_canSee(s, uid, c));
+  ids.sort((a, b) => displayName(a).localeCompare(displayName(b)));
   const owner = s ? s.owner : d.owner;
-  const onl = ids.filter(id => S.online.has(id) || id === S.me.id && S.me.presence !== 'invisible'), off = ids.filter(id => !onl.includes(id));
+  const isOn = (id) => S.online.has(id) || (id === S.me.id && S.me.presence !== 'invisible');
   const row = (id, offline) => {
     const u = user(id);
     const vc = voiceOf(id);
+    const top = s ? rolesOf(s, id).find(r => r.icon) : null;
     const el = h('button.member' + (offline ? '.offline' : ''), { onclick: () => profileCard(el, id, 'left-start') },
       avatar(id, 32, { status: true, ring: 'var(--bg-side)' }),
-      h('span.who', null, h('b', { style: { color: s ? u.color : null } }, u.display, owner === id ? icon('crown', 'crown') : null),
+      h('span.who', null, h('b', null, h('span.nm', { style: s ? nameStyle(s.id, id) : {} }, displayName(id)), top ? h('span.ricon', { title: top.name }, emojiGlyph(top.icon)) : null, owner === id ? icon('crown', 'crown') : null),
         vc ? h('span', { style: { color: 'var(--ok)' } }, 'In voice') : (u.status || u.semoji) ? statusLine(id) : null));
     return el;
   };
-  box.append(h('h4', null, `Online — ${onl.length}`), ...onl.map(id => row(id)));
-  if (off.length) box.append(h('h4', null, `Offline — ${off.length}`), ...off.map(id => row(id, true)));
+  const groups = [];
+  const onl = ids.filter(isOn), off = ids.filter(id => !isOn(id));
+  if (s) {
+    const hoisted = (s.roles || []).filter(x => x.hoist && x.id !== s.id).sort((a, b) => b.pos - a.pos);
+    const placed = new Set();
+    for (const role of hoisted) {
+      const list = onl.filter(id => !placed.has(id) && (s.mroles[id] || []).includes(role.id));
+      list.forEach(id => placed.add(id));
+      if (list.length) groups.push([role.name, list, false]);
+    }
+    const rest = onl.filter(id => !placed.has(id));
+    if (rest.length) groups.push(['Online', rest, false]);
+  } else if (onl.length) groups.push(['Online', onl, false]);
+  if (off.length) groups.push(['Offline', off, true]);
+  for (const [label, list, offline] of groups) box.append(h('h4', null, `${label} — ${list.length}`), ...list.map(id => row(id, offline)));
+}
+const SV_canSee = (s, uid, c) => {
+  try { return SV_perms(s, uid, c).has('view'); } catch { return true; }
+};
+const SV_perms = (s, uid, c) => _cp({ id: s.id, owner: s.owner, roles: s.roles || [] }, uid, (s.mroles || {})[uid] || [], c, (id) => S.channels.get(id));
+
+// ---------- gates: rules, onboarding, welcome, age ----------
+const gated = new Set();
+function gateCheck() {
+  const r = S.route;
+  if (r.view !== 'server') return;
+  const s = S.servers.get(r.sid);
+  if (!s) return;
+  const me = S.me.id;
+  if (s.pending === true && s.rules) {
+    if (!gated.has('r' + s.id)) { gated.add('r' + s.id); setTimeout(() => SV.rulesModal(s), 250); }
+    return;
+  }
+  if (s.onboarding && s.onboarding.length && s.onboarded === false && s.owner !== me) {
+    if (!gated.has('o' + s.id)) { gated.add('o' + s.id); setTimeout(() => SV.onboardingModal(s, () => welcome(s)), 250); }
+    return;
+  }
+  welcome(s);
+}
+function welcome(s) {
+  if (!s.welcome || !s.welcome.items || !s.welcome.items.length || s.owner === S.me.id) return;
+  const k = 'suspense.welcomed.' + s.id;
+  if (localStorage.getItem(k)) return;
+  localStorage.setItem(k, '1');
+  setTimeout(() => SV.welcomeModal(s, navigate), 300);
 }
 
 // ---------- call stage ----------

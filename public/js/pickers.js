@@ -39,7 +39,7 @@ export const customToken = (e) => `<${e.animated ? 'a' : ''}:${e.name}:${e.id}>`
 export function emojiGlyph(v, size) {
   const m = /^<a?:(\w+):([0-9a-z]{11})>$/.exec(v);
   if (m) return h('img.cemoji', { src: emojiUrl(m[2]), alt: `:${m[1]}:`, style: size ? { width: size + 'px', height: size + 'px' } : null });
-  return document.createTextNode(v);
+  return h('span.eg', null, v);
 }
 
 /**

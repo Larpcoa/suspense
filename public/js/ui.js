@@ -74,7 +74,7 @@ export function menu(anchor, items, opts = {}) {
 // ---------- modal ----------
 export function modal(build, opts = {}) {
   const scrim = h('div.scrim');
-  const box = h('div.modal' + (opts.wide ? '.wide' : ''), { role: 'dialog', 'aria-modal': 'true' });
+  const box = h('div.modal' + (opts.wide ? '.wide' : '') + (opts.xl ? '.xl' : ''), { role: 'dialog', 'aria-modal': 'true' });
   scrim.append(box);
   let closed = false;
   const close = () => {

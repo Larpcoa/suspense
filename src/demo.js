@@ -398,6 +398,38 @@ export const demo = {
     this.armAlarm();
 
     for (const id of toUnfurl) this.ctx.waitUntil(this.unfurl(id).catch(() => {}));
+    this.seedPublic(P, { notes, desk, sched });
+  },
+
+  // A few shared, discoverable servers so Explore has something in it. Made once.
+  seedPublic(P, img) {
+    const { mila, theo, jun, nova, pia } = P;
+    const now = Date.now(), H = 3600000;
+    let seq = 0;
+    const at = (t) => (Math.floor(t) * 1024 + (seq++ % 1024)).toString(36).padStart(11, '0');
+    const DEF = 'view,createInvite,changeNick,send,sendThreads,createThreads,embed,attach,react,externalEmoji,readHistory,polls,voiceMsgs,commands,connect,speak,video,vad,soundboard,createEvents';
+    const defs = [
+      { id: 'publounge01', name: 'Suspense Lounge', descr: 'The front porch of the whole app. Say hi, find people, break things.', tag: 'LNGE', color: '#6366f1', banner: img.desk, owner: nova, people: [nova, mila, theo, jun, pia],
+        chat: [[nova, 'welcome in. this is where everyone lands first'], [pia, 'is there a dark mode'], [theo, 'it is literally dark right now'], [pia, 'oh'], [mila, 'roles have gradients btw. go look at the member list']] },
+      { id: 'pubhotline1', name: 'Homework Hotline', descr: 'Stuck at 1am? Post the problem, someone is awake.', tag: 'HW', color: '#34c06b', banner: img.notes, owner: theo, people: [theo, jun, mila],
+        chat: [[jun, 'anyone know how to balance redox in basic solution'], [theo, 'do it in acid first, then add OH- to both sides to cancel the H+'], [jun, 'that is so much easier wow']] },
+      { id: 'pubpixelpit', name: 'Pixel Pit', descr: 'Screenshots, clips, and builds. Show what you made.', tag: 'PXL', color: '#ec4899', banner: img.sched, owner: pia, people: [pia, nova, jun],
+        chat: [[pia, 'post your setups'], [nova, 'mine is a laptop on a pizza box. it works'], [jun, 'respect']] },
+    ];
+    for (const d of defs) {
+      if (this.one('SELECT id FROM servers WHERE id=?', d.id)) { this.sql.exec('UPDATE servers SET banner=? WHERE id=? AND (banner IS NULL OR length(banner)<>11)', (d.banner && d.banner.id) || null, d.id); continue; }
+      const t0 = now - 50 * H;
+      this.sql.exec('INSERT INTO servers (id,name,icon,owner,created) VALUES (?,?,?,?,?)', d.id, d.name, null, d.owner, t0);
+      this.sql.exec('UPDATE servers SET descr=?, tag=?, tagcolor=?, banner=?, discover=1 WHERE id=?', d.descr, d.tag, d.color, (d.banner && d.banner.id) || null, d.id);
+      this.sql.exec("INSERT INTO roles (id,sid,name,pos,perms) VALUES (?,?,'@everyone',0,?)", d.id, d.id, DEF);
+      for (const u of d.people) this.sql.exec('INSERT OR IGNORE INTO members (sid,uid,joined) VALUES (?,?,?)', d.id, u, t0);
+      const cat = at(t0); this.sql.exec("INSERT INTO channels (id,sid,kind,name,topic,pos,cat) VALUES (?,?,'category','Chat',?,0,NULL)", cat, d.id, '');
+      const gen = at(t0); this.sql.exec("INSERT INTO channels (id,sid,kind,name,topic,pos,cat) VALUES (?,?,'text','general',?,1,?)", gen, d.id, '', cat);
+      const vc = at(t0); this.sql.exec("INSERT INTO channels (id,sid,kind,name,topic,pos,cat) VALUES (?,?,'voice','Hangout',?,2,?)", vc, d.id, '', cat);
+      let last = null, t = now - 6 * H;
+      for (const [who, body] of d.chat) { last = at(t); t += 4 * 60000; this.sql.exec('INSERT INTO messages (id,ch,author,body,flags) VALUES (?,?,?,?,0)', last, gen, who, body); }
+      this.sql.exec('UPDATE channels SET last=? WHERE id=?', last, gen);
+    }
   },
 
   isDemo(uid) {

@@ -40,6 +40,8 @@ export function createServer(navigate) {
   });
 }
 
+export { invite, createChannel, channelSettings, serverSettings } from './srv.js';
+
 export function parseInvite(v) {
   v = v.trim();
   const m = /(?:invite\/)?([A-Za-z0-9]{6,12})\/?$/.exec(v);
@@ -60,52 +62,6 @@ export function joinServer(navigate) {
       close();
       navigate(`/s/${s.id}`);
     },
-  });
-}
-
-export async function invite(s) {
-  let code;
-  try { code = (await api('POST', `/servers/${s.id}/invites`)).code; } catch (x) { return toast(x.message, true); }
-  const link = `${location.origin}/invite/${code}`;
-  modal((close) => {
-    const inp = h('input.input', { value: link, readOnly: true, onfocus: (e) => e.target.select() });
-    return h('div', null,
-      h('div.modal-body', null, h('h2', null, `Invite to ${s.name}`), 
-        h('div.invite-row', null, inp, h('button.btn.primary', { onclick: () => copyText(link) }, 'Copy'))),
-      h('div.modal-foot', null, navigator.share ? h('button.btn.link.left', { onclick: () => navigator.share({ title: s.name, url: link }).catch(() => {}) }, 'Share…') : null, h('button.btn', { onclick: close }, 'Done')));
-  });
-}
-
-export function createChannel(s, kind = 'text', navigate) {
-  const name = h('input.input', { name: 'name', maxLength: 40, placeholder: kind === 'text' ? 'new-channel' : 'Hangout', required: true });
-  const choice = h('div.choice', null,
-    h('label', null, h('input', { type: 'radio', name: 'kind', value: 'text', checked: kind === 'text' }), icon('hash'), 'Text'),
-    h('label', null, h('input', { type: 'radio', name: 'kind', value: 'voice', checked: kind === 'voice' }), icon('voice'), 'Voice'));
-  formModal({
-    title: 'Create a channel',
-    fields: [choice, h('label.field', null, h('span', null, 'Channel name'), name)],
-    cta: 'Create',
-    submit: async (f, close) => {
-      const k = f.querySelector('input[name=kind]:checked').value;
-      const c = await api('POST', `/servers/${s.id}/channels`, { name: name.value, kind: k });
-      apply({ t: 'channel', channel: c });
-      close();
-      if (k === 'text') navigate(`/s/${s.id}/${c.id}`);
-    },
-  });
-}
-
-export function channelSettings(c) {
-  const name = h('input.input', { value: c.name, maxLength: 40, required: true });
-  const topic = h('textarea.input', { maxLength: 200, rows: 2, placeholder: '' }, c.topic || '');
-  const close = formModal({
-    title: c.kind === 'voice' ? 'Voice channel' : `#${c.name}`,
-    fields: [h('label.field', null, h('span', null, 'Name'), name), c.kind === 'text' ? h('label.field', null, h('span', null, 'Topic'), topic) : null],
-    extra: h('button.btn.link.left', { type: 'button', style: { color: 'var(--danger)' }, onclick: () => {
-      close();
-      confirmModal('Delete channel', `Delete ${c.kind === 'text' ? '#' : ''}${c.name}? Its messages go with it.`, 'Delete channel', () => api('DELETE', `/channels/${c.id}`));
-    } }, 'Delete channel'),
-    submit: async (f, cl) => { await api('PATCH', `/channels/${c.id}`, { name: name.value, topic: topic.value }); cl(); },
   });
 }
 
@@ -153,99 +109,6 @@ export async function startDmByName(name, openDm, throwErr) {
   }
 }
 
-// ---------- server settings ----------
-export function serverSettings(s, navigate, start = 'overview') {
-  const owner = s.owner === S.me.id;
-  let tab = owner ? start : 'emoji';
-  modal((close) => {
-    const nav = h('nav');
-    const pane = h('div.pane');
-    const tabs = [
-      owner && ['overview', 'Overview'],
-      ['emoji', 'Emoji'],
-      owner && ['members', 'Members'],
-    ].filter(Boolean);
-    const draw = () => {
-      if (!nav.childElementCount) {
-        for (const [k, label] of tabs) nav.append(h('button', { dataset: { tab: k }, onclick: () => { tab = k; draw(); } }, label));
-        if (owner) nav.append(h('button.danger', { onclick: () => { close(); deleteServer(s, navigate); } }, 'Delete server'));
-      }
-      nav.querySelectorAll('[data-tab]').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
-      clear(pane);
-      const inner = tab === 'overview' ? overview() : tab === 'emoji' ? emojiManager() : membersPane();
-      inner.classList.add('view-enter');
-      pane.append(inner);
-    };
-    const overview = () => {
-      const up = imageUploader(s.icon, false, 'Server icon');
-      const name = h('input.input', { value: s.name, maxLength: 40 });
-      const err = h('div.err');
-      return h('div', null, h('h2', null, 'Overview'), up.el, h('label.field', null, h('span', null, 'Server name'), name), err,
-        h('button.btn.primary', { onclick: async () => {
-          try { await api('PATCH', `/servers/${s.id}`, { name: name.value, icon: up.get() }); toast('Saved'); s = S.servers.get(s.id) || s; }
-          catch (x) { err.textContent = x.message; }
-        } }, 'Save changes'));
-    };
-    const emojiManager = () => {
-      const wrap = h('div');
-      const live = () => S.servers.get(s.id) || s;
-      let file = null;
-      const prev = h('div.prev', { title: 'Pick an image' }, icon('upload'));
-      const name = h('input.input', { placeholder: 'emoji_name', maxLength: 32, style: { height: '40px' } });
-      const err = h('div.err');
-      prev.onclick = async () => {
-        const [f] = await pickFile('image/png,image/gif,image/webp,image/jpeg');
-        if (!f) return;
-        if (f.size > 512 * 1024) { err.textContent = 'Emoji images are capped at 512 KB'; return; }
-        file = f;
-        clear(prev); prev.append(h('img', { src: URL.createObjectURL(f) }));
-        if (!name.value) name.value = f.name.replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9_]/g, '_').slice(0, 32);
-        name.focus();
-      };
-      const addBtn = h('button.btn.primary', { onclick: async () => {
-        err.textContent = '';
-        if (!file) { err.textContent = 'Pick an image first'; return; }
-        addBtn.disabled = true;
-        try {
-          const up = await upload(file);
-          await api('POST', `/servers/${s.id}/emojis`, { name: name.value, file: up.id });
-          file = null; name.value = ''; clear(prev); prev.append(icon('upload'));
-          setTimeout(drawList, 50);
-        } catch (x) { err.textContent = x.message; }
-        addBtn.disabled = false;
-      } }, 'Upload');
-      const list = h('div.emoji-admin');
-      const count = h('p.lead', { style: { margin: '14px 0 0' } });
-      const drawList = () => {
-        clear(list);
-        const es = live().emojis;
-        count.textContent = `${es.length} / 200`;
-        for (const e of es) {
-          const canDel = e.creator === S.me.id || owner;
-          list.append(h('div.e', { title: `:${e.name}: by ${displayName(e.creator)}` }, h('img', { src: emojiUrl(e.id), loading: 'lazy' }), h('span', null, `:${e.name}:`),
-            canDel ? h('button', { title: 'Delete', onclick: async () => { try { await api('DELETE', `/emojis/${e.id}`); setTimeout(drawList, 50); } catch (x) { toast(x.message, true); } } }, icon('x', 'sm')) : null));
-        }
-      };
-      drawList();
-      wrap.append(h('h2', null, 'Emoji'), 
-        h('div.emoji-add', null, prev, h('label.field', { style: { flex: 1, margin: 0 } }, h('span', null, 'Name'), name), addBtn), err, count, list);
-      return wrap;
-    };
-    const membersPane = () => {
-      const wrap = h('div', null, h('h2', null, 'Members'));
-      for (const uid of live().members) {
-        const u = user(uid);
-        wrap.append(h('div.member', { style: { cursor: 'default' } }, avatar(uid, 32), h('span.who', null, h('b', null, u.display), h('span', null, '@' + u.name)),
-          uid !== S.me.id ? h('button.btn', { style: { height: '30px', fontSize: '13px' }, onclick: () => confirmModal(`Kick ${u.display}`, null, 'Kick', async () => { await api('POST', `/servers/${s.id}/kick`, { uid }); }) }, 'Kick') : h('span', { style: { fontSize: '12px', color: 'var(--text-3)' } }, 'Owner')));
-      }
-      return wrap;
-    };
-    const live = () => S.servers.get(s.id) || s;
-    draw();
-    return h('div', null, h('div.settings', null, nav, pane), h('div.modal-foot', { style: { borderTop: '1px solid var(--line-soft)' } }, h('button.btn', { onclick: close }, 'Done')));
-  }, { wide: true });
-}
-
 // ---------- user settings ----------
 export function userSettings(start = 'profile') {
   let tab = start;
@@ -283,7 +146,16 @@ export function userSettings(start = 'profile') {
         h('label.field', null, h('span', null, 'Display name'), display),
         h('label.field', null, h('span', null, 'Status'), status),
         h('label.field', null, h('span', null, 'About me'), bio),
-        h('div.field', null, h('span', null, 'Name color'), sw), err,
+        h('div.field', null, h('span', null, 'Name color'), sw),
+        (() => {
+          const tagged = [...S.servers.values()].filter(x => x.tag);
+          if (!tagged.length) return null;
+          const cur = me.stag ? me.stag.sid : '';
+          const sel = h('select.input.sel', { onchange: () => api('PUT', '/me/tag', { sid: sel.value || null }).then(() => toast('Tag updated')).catch(x => toast(x.message, true)) },
+            h('option', { value: '' }, 'None'), tagged.map(x => h('option', { value: x.id, selected: x.id === cur }, `${x.tag} · ${x.name}`)));
+          return h('label.field', null, h('span', null, 'Server tag'), sel);
+        })(),
+        err,
         h('button.btn.primary', { onclick: async () => {
           err.textContent = '';
           try { await api('PATCH', '/me', { display: display.value, status: status.value, bio: bio.value, color, avatar: up.get() }); toast('Profile saved'); }

@@ -1,3 +1,4 @@
+import { channelPerms, basePerms } from './perms.js';
 // Client-side state + event application. Views subscribe to change topics.
 
 export const S = {
@@ -52,6 +53,11 @@ export function mentionsMe(msg) {
   if (!msg || msg.author === S.me.id) return false;
   if (msg.body && msg.body.includes(`<@${S.me.id}>`)) return true;
   if (msg.flags & F_EVERYONE) return true;
+  if (msg.body && msg.body.includes('<@&')) {
+    const c = S.channels.get(msg.ch);
+    const s = c && c.sid && S.servers.get(c.sid);
+    if (s && myRids(s).some(r => msg.body.includes(`<@&${r}>`))) return true;
+  }
   if (msg.reply && msg.reply.author === S.me.id && !(msg.flags & F_NOPING)) return true;
   return false;
 }
@@ -76,7 +82,37 @@ export function emit(topic, data) {
 }
 
 export const user = (id) => S.users[id] || { id, name: 'unknown', display: 'Unknown user', color: '#6b645c' };
-export const displayName = (id) => user(id).display || user(id).name;
+export const displayName = (id, sid) => {
+  const s = S.servers.get(sid === undefined ? (S.route && S.route.sid) : sid);
+  return (s && s.nicks && s.nicks[id]) || user(id).display || user(id).name;
+};
+
+// ---------- roles + permissions ----------
+export const myRids = (s, uid = S.me.id) => (s && s.mroles && s.mroles[uid]) || [];
+const srvShape = (s) => ({ id: s.id, owner: s.owner, roles: s.roles || [] });
+export function permsOf(sid, chId, uid = S.me.id) {
+  const s = S.servers.get(sid);
+  if (!s) return new Set();
+  const ch = chId ? S.channels.get(chId) : null;
+  return ch ? channelPerms(srvShape(s), uid, myRids(s, uid), ch, (id) => S.channels.get(id)) : basePerms(srvShape(s), uid, myRids(s, uid));
+}
+export const can = (sid, perm, chId) => permsOf(sid, chId).has(perm);
+export function rolesOf(s, uid) {
+  const mine = new Set(myRids(s, uid));
+  return (s.roles || []).filter(r => mine.has(r.id)).sort((a, b) => b.pos - a.pos);
+}
+export function roleColor(sid, uid) {
+  const s = S.servers.get(sid);
+  if (!s) return null;
+  const r = rolesOf(s, uid).find(r => r.color);
+  return r ? { color: r.color, color2: r.color2 } : null;
+}
+export function nameStyle(sid, uid) {
+  const c = sid ? roleColor(sid, uid) : null;
+  if (!c) return sid ? { color: user(uid).color } : {};
+  if (c.color2) return { backgroundImage: `linear-gradient(90deg, ${c.color}, ${c.color2})`, WebkitBackgroundClip: 'text', backgroundClip: 'text', color: 'transparent' };
+  return { color: c.color };
+}
 
 function putServer(s) {
   const old = S.servers.get(s.id);
@@ -170,6 +206,7 @@ export function apply(m) {
       putServer(m.server);
       emit('nav');
       emit('members');
+      emit('server', m.server.id);
       break;
     }
     case 'server.gone': {
@@ -180,6 +217,7 @@ export function apply(m) {
       emit('nav');
       break;
     }
+    case 'event.start': emit('event.start', m); break;
     case 'member.add': {
       S.users[m.user.id] = m.user;
       if (m.online) S.online.add(m.user.id);

@@ -78,6 +78,12 @@ function inline(s, hold) {
   s = s.replace(/<t:(-?\d{1,13})(?::([tTdDfFR]))?>/g, (_, n, st) => hold(`<span class="ts" data-ts="${n}" data-st="${st || 'f'}" title="${esc(new Date(n * 1000).toLocaleString())}">${esc(stamp(+n, st || 'f'))}</span>`));
   // user + channel mentions
   s = s.replace(/<@([0-9a-z]{11})>/g, (_, id) => hold(`<span class="ment" data-uid="${id}">@${esc(user(id).display)}</span>`));
+  s = s.replace(/<@&([0-9a-z]{11})>/g, (_, id) => {
+    let r = null;
+    for (const sv of S.servers.values()) { r = (sv.roles || []).find(x => x.id === id); if (r) break; }
+    if (!r) return hold('<span class="ment role-ment gone">@deleted-role</span>');
+    return hold(`<span class="ment role-ment" style="--rc:${esc(r.color || 'var(--accent)')}">@${esc(r.name)}</span>`);
+  });
   s = s.replace(/<#([0-9a-z]{11})>/g, (_, id) => {
     const c = S.channels.get(id);
     return hold(c ? `<span class="ment chan-ment" data-ch="${id}">${c.kind === 'voice' ? '🔊' : '#'}${esc(c.name)}</span>` : '<span class="ment chan-ment gone">#unknown</span>');
@@ -213,6 +219,16 @@ export function encode(text, serverCtx) {
     const byCh = new Map(srv.channels.filter(c => c.kind !== 'thread').map(c => [c.name.toLowerCase(), c]));
     s = s.replace(/(^|[\s(])#([\w-]{1,40})\b/g, (m, pre, name) => { const c = byCh.get(name.toLowerCase()); return c ? `${pre}<#${c.id}>` : m; });
   }
+  if (srv && srv.roles) {
+    const byRole = new Map(srv.roles.filter(r => r.id !== srv.id).map(r => [r.name.toLowerCase(), r]));
+    s = s.replace(/(^|[\s(])@([\w-]{1,40}(?: [\w-]{1,20})?)/g, (m, pre, name) => {
+      const r = byRole.get(name.toLowerCase()) || byRole.get(name.split(' ')[0].toLowerCase());
+      if (!r) return m;
+      if (Object.values(S.users).some(u => u && u.name === name.split(' ')[0].toLowerCase())) return m;
+      const rest = byRole.get(name.toLowerCase()) ? '' : name.slice(name.split(' ')[0].length);
+      return `${pre}<@&${r.id}>${rest}`;
+    });
+  }
   const byName = new Map(Object.values(S.users).filter(Boolean).map(u => [u.name, u]));
   s = s.replace(/(^|[\s(])@([a-z0-9_.]{2,24})\b/gi, (m, pre, name) => {
     const u = byName.get(name.toLowerCase());
@@ -226,5 +242,6 @@ export function decode(body) {
   return body
     .replace(/<a?:(\w+):[0-9a-z]{11}>/g, ':$1:')
     .replace(/<@([0-9a-z]{11})>/g, (_, id) => '@' + user(id).name)
+    .replace(/<@&([0-9a-z]{11})>/g, (_, id) => { for (const sv of S.servers.values()) { const r = (sv.roles || []).find(x => x.id === id); if (r) return '@' + r.name; } return '@role'; })
     .replace(/<#([0-9a-z]{11})>/g, (_, id) => '#' + ((S.channels.get(id) || {}).name || 'unknown'));
 }
