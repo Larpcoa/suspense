@@ -33,20 +33,21 @@ Every item from the feature list, grouped into batches. `[x]` shipped, `[ ]` to 
 - [x] Drafts per channel, typing indicators, unread badges, edit/delete, reactions, replies, GIFs, custom emoji, file uploads
 
 ## Batch 2: servers, roles, community
-- [ ] Server banner, description, invite splash
-- [ ] Categories, drag-and-drop ordering, "Move to"
-- [ ] Announcement, forum (tags, sorting, guidelines), stage, media channels
-- [ ] Slowmode, age-restricted flag
-- [ ] Server folders with names + colors, server templates
-- [ ] Roles: colors (incl. gradient), icons, order, hoisting, ~40 permissions, per-channel overrides
-- [ ] Invite expiry + max uses, vanity URLs
-- [ ] Rules screening, onboarding questions, welcome screen, server guide
-- [ ] Server discovery, server tags
-- [ ] Events with RSVP
-- [ ] Follow announcement channels across servers
-- [ ] Soundboard
-- [ ] Server insights
-- [ ] Clan tags
+- [x] Server banner, description, invite splash
+- [x] Categories, drag-and-drop ordering, "Move to"
+- [x] Announcement, forum (tags, sorting, guidelines), media channels
+- [ ] Stage channels (moved to batch 3)
+- [x] Slowmode, age-restricted flag
+- [x] Server folders with names + colors, server templates
+- [x] Roles: colors (incl. gradient), icons, order, hoisting, ~40 permissions, per-channel overrides
+- [x] Invite expiry + max uses, vanity URLs
+- [x] Rules screening, onboarding questions, welcome screen, server guide
+- [x] Server discovery, server tags
+- [x] Events with RSVP
+- [x] Follow announcement channels across servers
+- [ ] Soundboard (moved to batch 3)
+- [x] Server insights
+- [x] Clan tags
 
 ## Batch 3: voice, video, streaming
 - [x] Voice channels, DM calls, screen share, per-user volume, mute/deafen, echo cancellation, noise suppression, auto gain
@@ -62,7 +63,7 @@ Every item from the feature list, grouped into batches. `[x]` shipped, `[ ]` to 
 - [ ] Device icons
 
 ## Batch 4: profiles, customization
-- [ ] Banner, pronouns, profile theme colors, per-server nickname + avatar
+- [ ] Banner, pronouns, profile theme colors, per-server avatar (per-server nickname done)
 - [ ] Avatar decorations, profile effects, nameplates
 - [ ] Connected accounts
 - [ ] Badges
