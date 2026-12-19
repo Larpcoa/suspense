@@ -167,7 +167,7 @@ export function chatView(chId, opts = {}) {
     if (r.gone) return h('div.reply-ref', null, h('span', { style: { fontStyle: 'italic' } }, 'Deleted message'));
     return h('div.reply-ref', { onclick: () => flashTo(r.id) },
       avatar(r.author, 16), h('b', { style: { color: user(r.author).color } }, displayName(r.author)),
-      h('span', null, r.body ? plain(r.body) : (r.att ? 'Click to see attachment' : '')));
+      h('span', null, r.body ? plain(r.body) : (r.flags & F_VOICE) ? 'Voice message' : r.poll ? 'Poll: ' + r.poll.q : r.att ? 'Click to see attachment' : ''));
   }
 
   function wireBody(el) {

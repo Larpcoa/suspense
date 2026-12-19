@@ -9,6 +9,7 @@ const NAME_RE = /^[a-z0-9_.]{2,24}$/;
 const COLORS = ['#c2410c', '#0f766e', '#4d7c0f', '#1d4ed8', '#9333ea', '#be123c', '#a16207', '#0e7490', '#7c2d12', '#15803d', '#6d28d9', '#b45309'];
 
 import { newId, code, token, hex, hashPw, safeEq, HttpError, bad, forbid, missing, json, str, idAt, timeOf } from './util.js';
+import { demo } from './demo.js';
 import { features } from './features.js';
 export { newId };
 
@@ -51,6 +52,7 @@ export class Core {
     addCol('users', "presence TEXT NOT NULL DEFAULT 'online'");
     addCol('users', 'semoji TEXT');
     addCol('users', 'suntil INTEGER');
+    addCol('users', 'demo INTEGER NOT NULL DEFAULT 0');
     addCol('messages', 'flags INTEGER NOT NULL DEFAULT 0');
     addCol('messages', 'embeds TEXT');
     addCol('messages', 'poll TEXT');
@@ -256,57 +258,8 @@ export class Core {
     this.sql.exec('INSERT INTO users (id,name,display,pass,salt,color,created,guest) VALUES (?,?,?,?,?,?,?,1)', id, name, `Guest ${n}`, pass, salt, color, Date.now());
     const t = token();
     this.sql.exec('INSERT INTO sessions (token,uid,created) VALUES (?,?,?)', t, id, Date.now());
-    this.seedDemo(id);
+    await this.seedDemo(id);
     return json({ token: t });
-  }
-
-  demoUser(name, display, color, status) {
-    const u = this.one('SELECT id FROM users WHERE name=?', name);
-    if (u) return u.id;
-    const id = newId();
-    this.sql.exec('INSERT INTO users (id,name,display,pass,salt,color,status,created) VALUES (?,?,?,?,?,?,?,?)', id, name, display, 'x', 'x', color, status, Date.now());
-    return id;
-  }
-
-  seedDemo(uid) {
-    const mila = this.demoUser('mila', 'Mila', '#be123c', 'finals week');
-    const theo = this.demoUser('theo', 'Theo', '#0f766e', '');
-    const jun = this.demoUser('jun', 'Jun', '#1d4ed8', 'in the lab');
-    const now = Date.now();
-    const sid = newId();
-    this.sql.exec('INSERT INTO servers (id,name,icon,owner,created) VALUES (?,?,?,?,?)', sid, 'Night Shift', null, uid, now);
-    for (const m of [uid, mila, theo, jun]) this.sql.exec('INSERT INTO members (sid,uid,joined) VALUES (?,?,?)', sid, m, now);
-    const general = newId(), clips = newId();
-    this.sql.exec('INSERT INTO channels (id,sid,kind,name,topic,pos) VALUES (?,?,?,?,?,?)', general, sid, 'text', 'general', '', 0);
-    this.sql.exec('INSERT INTO channels (id,sid,kind,name,pos) VALUES (?,?,?,?,?)', clips, sid, 'text', 'clips', 1);
-    this.sql.exec('INSERT INTO channels (id,sid,kind,name,pos) VALUES (?,?,?,?,?)', newId(), sid, 'voice', 'Lounge', 100);
-    this.sql.exec('INSERT INTO channels (id,sid,kind,name,pos) VALUES (?,?,?,?,?)', newId(), sid, 'voice', 'Study room', 101);
-    const say = (ch, who, body, reply) => {
-      const id = newId();
-      this.sql.exec('INSERT INTO messages (id,ch,author,body,reply) VALUES (?,?,?,?,?)', id, ch, who, body, reply || null);
-      this.sql.exec('UPDATE channels SET last=? WHERE id=?', id, ch);
-      return id;
-    };
-    const react = (mid, e, ...who) => { for (const w of who) this.sql.exec('INSERT INTO reactions (mid,emoji,uid,super) VALUES (?,?,?,0)', mid, e, w); };
-    say(general, mila, 'who is awake');
-    say(general, theo, 'unfortunately');
-    const a = say(general, jun, 'chem final is in **9 hours** and i just found out it covers ch 12');
-    react(a, '💀', mila, theo);
-    say(general, mila, 'ch 12 was literally on the review sheet jun');
-    say(general, mila, '||i also did not read the review sheet||');
-    const b = say(general, theo, 'voice in 10? we can split the chapters');
-    react(b, '👍', mila, jun);
-    say(general, jun, 'yes please', b);
-    say(general, theo, `<@${uid}> you in?`);
-    say(clips, theo, 'saved this for the group chat archive');
-    say(clips, mila, '```\nprint("hello from the night shift")\n```');
-    // a DM
-    const dm = newId();
-    this.sql.exec("INSERT INTO channels (id,sid,kind) VALUES (?,NULL,'dm')", dm);
-    this.sql.exec('INSERT INTO dm_members (ch,uid) VALUES (?,?)', dm, uid);
-    this.sql.exec('INSERT INTO dm_members (ch,uid) VALUES (?,?)', dm, mila);
-    say(dm, mila, 'hey! welcome to Suspense');
-    say(dm, mila, 'try the emoji picker, or hop in the Lounge');
   }
 
   async claim(me, b) {
@@ -711,4 +664,4 @@ export class Core {
   }
 }
 
-Object.assign(Core.prototype, features);
+Object.assign(Core.prototype, features, demo);

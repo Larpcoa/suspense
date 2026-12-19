@@ -1,0 +1,381 @@
+// The guest demo: a lived-in server, DMs, a group, friends and requests, so a
+// first-time visitor sees every feature in use. Demo people stay "online" and
+// answer when you talk to them.
+
+const F_SILENT = 1, F_VOICE = 8, F_EVERYONE = 16;
+
+const PEOPLE = {
+  mila: { display: 'Mila', color: '#be123c', status: 'finals week', semoji: '📚', presence: 'online', bio: 'chem, coffee, chaos' },
+  theo: { display: 'Theo', color: '#0f766e', status: 'making coffee', semoji: '☕', presence: 'idle', bio: 'made this server at 2am' },
+  jun: { display: 'Jun', color: '#1d4ed8', status: 'in the lab', semoji: '🧪', presence: 'dnd', bio: 'kinetics enjoyer (forced)' },
+  nova: { display: 'Nova', color: '#9333ea', status: '', semoji: null, presence: 'online', bio: '' },
+  pia: { display: 'Pia', color: '#a16207', status: '', semoji: null, presence: 'online', bio: '' },
+};
+
+const REPLIES = {
+  mila: ['wait you actually replied', 'ok but have you done ch 11 yet', 'lol', 'say less', 'i\'m going to pretend i understood that', 'brb refilling coffee', 'honestly same', 'we should all just hop in the Lounge'],
+  theo: ['real', 'give me 5 min, coffee machine is being dramatic', 'i\'ll put that in the game plan', 'bet', 'that\'s actually smart', 'ok but who\'s quizzing who at 4'],
+  jun: ['i\'m in the lab, typing with one hand', 'kinetics has ruined my life', 'yes', 'no thoughts just ch 12', 'lmaooo', 'can someone explain half-life like i\'m five'],
+  nova: ['hey!', 'saw you in the night shift server', 'what class are you in'],
+  pia: ['oh nice, thanks for answering', 'your notes are at the front desk btw', 'see you in 3rd period'],
+};
+
+// ---------- tiny image + audio encoders (shared demo assets) ----------
+const CRC = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+function crc32(buf) { let c = 0xffffffff; for (const b of buf) c = CRC[(c ^ b) & 0xff] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; }
+
+async function png(w, h, px) {
+  const raw = new Uint8Array((w * 3 + 1) * h);
+  let o = 0;
+  for (let y = 0; y < h; y++) {
+    raw[o++] = 0;
+    for (let x = 0; x < w; x++) {
+      const [r, g, b] = px(x, y);
+      raw[o++] = r < 0 ? 0 : r > 255 ? 255 : r;
+      raw[o++] = g < 0 ? 0 : g > 255 ? 255 : g;
+      raw[o++] = b < 0 ? 0 : b > 255 ? 255 : b;
+    }
+  }
+  const z = new Uint8Array(await new Response(new Blob([raw]).stream().pipeThrough(new CompressionStream('deflate'))).arrayBuffer());
+  const chunk = (type, data) => {
+    const out = new Uint8Array(12 + data.length);
+    const dv = new DataView(out.buffer);
+    dv.setUint32(0, data.length);
+    const td = new Uint8Array(4 + data.length);
+    td.set(new TextEncoder().encode(type), 0); td.set(data, 4);
+    out.set(td, 4);
+    dv.setUint32(8 + data.length, crc32(td));
+    return out;
+  };
+  const ihdr = new Uint8Array(13);
+  const dv = new DataView(ihdr.buffer);
+  dv.setUint32(0, w); dv.setUint32(4, h); ihdr[8] = 8; ihdr[9] = 2;
+  const parts = [new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', z), chunk('IEND', new Uint8Array(0))];
+  const total = parts.reduce((n, p) => n + p.length, 0);
+  const file = new Uint8Array(total);
+  let p = 0; for (const x of parts) { file.set(x, p); p += x.length; }
+  return file;
+}
+
+// deterministic noise
+function rng(seed) { let s = seed >>> 0; return () => ((s = (s * 1664525 + 1013904223) >>> 0) / 4294967296); }
+function hash2(x, y) { let h = (x * 374761393 + y * 668265263) >>> 0; h = ((h ^ (h >>> 13)) * 1274126177) >>> 0; return (h & 0xffff) / 65535; }
+
+function notesImage() {
+  const W = 560, H = 400, R = rng(7);
+  const lines = [];
+  for (let i = 0; i < 14; i++) {
+    const words = []; let x = 70 + R() * 10; const end = 120 + R() * 400;
+    while (x < end) { const len = 18 + R() * 60; words.push([x, x + len, R() * 6]); x += len + 9 + R() * 6; }
+    lines.push(words);
+  }
+  return png(W, H, (x, y) => {
+    const cx = (x - W / 2) / W, cy = (y - H / 2) / H;
+    const shade = 1 - (cx * cx + cy * cy) * 0.55 + (x / W) * 0.06;
+    let r = 247, g = 243, b = 232;
+    const li = Math.round((y - 34) / 26);
+    if (y > 30 && Math.abs((y - 34) - li * 26) < 0.8) { r = 170; g = 196; b = 226; }
+    if (Math.abs(x - 58) < 0.9) { r = 222; g = 120; b = 120; }
+    if (li >= 0 && li < lines.length) {
+      const base = 34 + li * 26 - 7;
+      for (const [a, z, ph] of lines[li]) {
+        if (x < a || x > z) continue;
+        const yy = base + Math.sin(x * 0.42 + ph) * 3.2 + Math.sin(x * 0.13 + li) * 1.5;
+        const d = Math.abs(y - yy);
+        if (d < 1.4) { const k = d / 1.4; r = 40 + k * 180; g = 52 + k * 170; b = 92 + k * 120; }
+      }
+    }
+    const n = (hash2(x, y) - 0.5) * 8;
+    return [r * shade + n, g * shade + n, b * shade + n];
+  });
+}
+
+function deskImage() {
+  const W = 560, H = 400;
+  const stars = [];
+  const R = rng(21);
+  for (let i = 0; i < 70; i++) stars.push([300 + R() * 220, 40 + R() * 170, 0.4 + R() * 1.1]);
+  return png(W, H, (x, y) => {
+    // room
+    let r = 18, g = 16, b = 22;
+    // lamp glow bottom-left
+    const lx = x - 110, ly = y - 300;
+    const glow = Math.exp(-(lx * lx + ly * ly) / 26000);
+    r += glow * 210; g += glow * 140; b += glow * 60;
+    // window
+    if (x > 290 && x < 530 && y > 30 && y < 220) {
+      const t = (y - 30) / 190;
+      r = 12 + t * 30; g = 18 + t * 26; b = 46 + t * 40;
+      for (const [sx, sy, s] of stars) { const d = Math.hypot(x - sx, y - sy); if (d < s) { r = g = b = 230; } }
+      const md = Math.hypot(x - 470, y - 75);
+      if (md < 18) { r = 240; g = 236; b = 214; }
+      else if (md < 40) { const k = 1 - (md - 18) / 22; r += k * 40; g += k * 40; b += k * 36; }
+      if (Math.abs(x - 410) < 3 || Math.abs(y - 125) < 3) { r = 34; g = 30; b = 36; }
+    }
+    if ((x > 284 && x < 290) || (x > 530 && x < 536) || (y > 24 && y < 30 && x > 284 && x < 536) || (y > 220 && y < 226 && x > 284 && x < 536)) { if (y > 24 && y < 226) { r = 44; g = 40; b = 46; } }
+    // desk
+    if (y > 290) { const k = (y - 290) / 110; r = 70 - k * 30 + glow * 120; g = 46 - k * 20 + glow * 80; b = 30 - k * 12 + glow * 30; }
+    // laptop
+    if (y > 238 && y < 300 && x > 180 && x < 330) { r = 60; g = 66; b = 80; if (y < 292 && x > 186 && x < 324) { r = 120; g = 170; b = 230; const ln = (y - 246) % 9; if (ln < 2 && x < 186 + ((y * 37) % 110) + 20) { r = 230; g = 240; b = 255; } } }
+    if (y >= 300 && y < 306 && x > 160 && x < 350) { r = 90; g = 94; b = 104; }
+    // mug
+    const mx = x - 400, my = y - 300;
+    if (mx > -22 && mx < 22 && my > -20 && my < 26) { r = 210; g = 80; b = 60; if (my < -16) { r = 60; g = 34; b = 24; } }
+    if (Math.abs(Math.hypot(mx - 26, my + 2) - 10) < 3 && mx > 20) { r = 200; g = 74; b = 56; }
+    const n = (hash2(x, y) - 0.5) * 10;
+    return [r + n, g + n, b + n];
+  });
+}
+
+function scheduleImage() {
+  const W = 480, H = 320;
+  const bars = [7.5, 4, 3, 5.5, 2, 1.5, 9];
+  return png(W, H, (x, y) => {
+    let r = 250, g = 248, b = 244;
+    const i = Math.floor((x - 40) / 60);
+    if (i >= 0 && i < 7 && (x - 40) % 60 < 40) {
+      const top = 280 - bars[i] * 26;
+      if (y > top && y < 280) { r = i === 4 || i === 5 ? 232 : 60; g = i === 4 || i === 5 ? 71 : 70; b = i === 4 || i === 5 ? 42 : 90; }
+    }
+    if (Math.abs(y - 280) < 1) { r = g = b = 120; }
+    if (Math.abs(y - 280 + 8 * 26) < 0.7 && x > 30) { r = 31; g = 157; b = 85; }
+    return [r, g, b];
+  });
+}
+
+function hum() {
+  const SR = 8000;
+  // an original little tune, hummed
+  const notes = [[64, .45], [67, .45], [69, .3], [67, .3], [64, .6], [62, .3], [60, .3], [62, .45], [64, .9], [0, .25], [67, .3], [69, .3], [72, .6], [69, .45], [67, .9]];
+  const total = notes.reduce((n, [, d]) => n + d, 0);
+  const N = Math.floor(total * SR);
+  const pcm = new Int16Array(N);
+  const R = rng(5);
+  let i = 0, phase = 0;
+  for (const [midi, dur] of notes) {
+    const n = Math.floor(dur * SR);
+    const f0 = midi ? 440 * Math.pow(2, (midi - 69) / 12) / 2 : 0;
+    for (let k = 0; k < n && i < N; k++, i++) {
+      const t = k / SR;
+      const env = Math.min(1, t / 0.04) * Math.min(1, (dur - t) / 0.08);
+      let s = 0;
+      if (f0) {
+        const vib = 1 + Math.sin(i / SR * 2 * Math.PI * 5.2) * 0.012;
+        phase += 2 * Math.PI * f0 * vib / SR;
+        s = Math.sin(phase) * 0.55 + Math.sin(phase * 2) * 0.28 + Math.sin(phase * 3) * 0.12 + Math.sin(phase * 4) * 0.05;
+      }
+      s = s * env * 0.42 + (R() - 0.5) * 0.012;
+      pcm[i] = Math.max(-1, Math.min(1, s)) * 32767;
+    }
+  }
+  const data = new Uint8Array(44 + N * 2);
+  const dv = new DataView(data.buffer);
+  const w = (o, s) => { for (let j = 0; j < s.length; j++) data[o + j] = s.charCodeAt(j); };
+  w(0, 'RIFF'); dv.setUint32(4, 36 + N * 2, true); w(8, 'WAVE'); w(12, 'fmt ');
+  dv.setUint32(16, 16, true); dv.setUint16(20, 1, true); dv.setUint16(22, 1, true); dv.setUint32(24, SR, true); dv.setUint32(28, SR * 2, true); dv.setUint16(32, 2, true); dv.setUint16(34, 16, true);
+  w(36, 'data'); dv.setUint32(40, N * 2, true);
+  new Int16Array(data.buffer, 44).set(pcm);
+  const bars = 48, per = Math.floor(N / bars), wave = [];
+  let peak = 0;
+  const rms = [];
+  for (let b = 0; b < bars; b++) { let s = 0; for (let j = b * per; j < (b + 1) * per; j++) s += (pcm[j] / 32767) ** 2; const v = Math.sqrt(s / per); rms.push(v); peak = Math.max(peak, v); }
+  for (const v of rms) wave.push(Math.round(Math.max(0.06, v / peak) * 255));
+  return { data, wave, dur: Math.round(total * 10) / 10 };
+}
+
+export const demo = {
+  demoUser(name) {
+    const p = PEOPLE[name];
+    const u = this.one('SELECT id FROM users WHERE name=?', name);
+    if (u) {
+      this.sql.exec('UPDATE users SET demo=1, presence=?, status=?, semoji=?, bio=?, suntil=NULL WHERE id=?', p.presence, p.status, p.semoji, p.bio, u.id);
+      return u.id;
+    }
+    const id = crypto.randomUUID().replace(/-/g, '').slice(0, 11);
+    this.sql.exec('INSERT INTO users (id,name,display,pass,salt,color,status,semoji,presence,bio,created,demo) VALUES (?,?,?,?,?,?,?,?,?,?,?,1)', id, name, p.display, 'x', 'x', p.color, p.status, p.semoji, p.presence, p.bio, Date.now());
+    return id;
+  },
+
+  async demoAsset(id, owner, mime, name, make) {
+    const f = this.one('SELECT id, mime, name, size, w, h, meta FROM files WHERE id=?', id);
+    if (f) { const { meta, ...rest } = f; return { type: 'file', ...rest, ...(meta ? JSON.parse(meta) : {}) }; }
+    const out = await make();
+    const bytes = out.data || out;
+    const meta = out.wave ? { wave: out.wave, dur: out.dur } : null;
+    this.sql.exec('INSERT INTO files (id,owner,mime,name,size,w,h,chunks,created,meta) VALUES (?,?,?,?,?,?,?,?,?,?)', id, owner, mime, name, bytes.length, out.w || null, out.h || null, 1, Date.now(), meta ? JSON.stringify(meta) : null);
+    this.sql.exec('INSERT INTO chunks (fid,idx,data) VALUES (?,?,?)', id, 0, bytes);
+    return { type: 'file', id, mime, name, size: bytes.length, w: out.w || null, h: out.h || null, ...(meta || {}) };
+  },
+
+  async seedDemo(uid) {
+    const P = {};
+    for (const n of Object.keys(PEOPLE)) P[n] = this.demoUser(n);
+    const { mila, theo, jun, nova, pia } = P;
+    const now = Date.now();
+    let seq = 0;
+    const at = (t) => (Math.floor(t) * 1024 + (seq++ % 1024)).toString(36).padStart(11, '0');
+    const H = 3600000, M = 60000;
+
+    const notes = await this.demoAsset('demonotes01', mila, 'image/png', 'notes.png', async () => ({ data: await notesImage(), w: 560, h: 400 }));
+    const desk = await this.demoAsset('demodesk001', mila, 'image/png', 'desk.png', async () => ({ data: await deskImage(), w: 560, h: 400 }));
+    const sched = await this.demoAsset('demosched01', theo, 'image/png', 'sleep-schedule.png', async () => ({ data: await scheduleImage(), w: 480, h: 320 }));
+    const voice = await this.demoAsset('demohum0001', theo, 'audio/wav', 'voice-message.wav', async () => hum());
+
+    const sid = at(now - 30 * H);
+    this.sql.exec('INSERT INTO servers (id,name,icon,owner,created) VALUES (?,?,?,?,?)', sid, 'Night Shift', null, uid, now - 30 * H);
+    for (const m of [uid, mila, theo, jun]) this.sql.exec('INSERT INTO members (sid,uid,joined) VALUES (?,?,?)', sid, m, now - 30 * H);
+    const chan = (kind, name, pos, topic = '') => { const id = at(now - 30 * H); this.sql.exec('INSERT INTO channels (id,sid,kind,name,topic,pos) VALUES (?,?,?,?,?,?)', id, sid, kind, name, topic, pos); return id; };
+    const general = chan('text', 'general', 0, 'chem final survival');
+    const announce = chan('text', 'announcements', 1, 'Important stuff only');
+    const help = chan('text', 'homework-help', 2, 'Ask anything. Show your work.');
+    const clips = chan('text', 'clips', 3);
+    chan('voice', 'Lounge', 100);
+    chan('voice', 'Study room', 101);
+
+    const say = (ch, who, t, body, extra = {}) => {
+      const id = at(t);
+      this.sql.exec('INSERT INTO messages (id,ch,author,body,reply,att,edited,kind,flags,embeds,poll,fwd,thread,pinned) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+        id, ch, who, body, extra.reply || null, extra.att ? JSON.stringify(extra.att) : null, extra.edited || null, extra.kind || 'msg', extra.flags || 0,
+        null, extra.poll ? JSON.stringify(extra.poll) : null, extra.fwd ? JSON.stringify(extra.fwd) : null, null, extra.pinned || null);
+      this.sql.exec('UPDATE channels SET last=? WHERE id=? AND (last IS NULL OR last<?)', id, ch, id);
+      return id;
+    };
+    const react = (mid, e, who, sup = 0) => { for (const w of who) this.sql.exec('INSERT OR IGNORE INTO reactions (mid,emoji,uid,super) VALUES (?,?,?,?)', mid, e, w, sup); };
+    const toUnfurl = [];
+
+    // #announcements
+    const ann = say(announce, theo, now - 4 * H, '@everyone final is **tomorrow 8am**, room 204.\nbring a calculator that isn\'t your phone', { flags: F_EVERYONE });
+    react(ann, '🫡', [mila, jun]);
+
+    // #general, yesterday
+    let t = now - 26 * H;
+    say(general, theo, t, '', { kind: 'join' });
+    say(general, jun, t += 4 * M, '', { kind: 'join' });
+    say(general, mila, t += 2 * M, 'ok who made a server at 2am');
+    say(general, theo, t += M, 'me. we needed somewhere that isn\'t the class gc');
+    react(say(general, jun, t += M, 'the class gc has the teacher in it lol'), '😭', [mila, theo]);
+
+    // #general, tonight
+    t = now - 3 * H;
+    say(general, mila, t, 'who is awake');
+    say(general, theo, t += M, 'unfortunately');
+    const a = say(general, jun, t += 2 * M, 'chem final is in **9 hours** and i just found out it covers ch 12');
+    react(a, '💀', [mila], 1); react(a, '💀', [theo]);
+    say(general, mila, t += M, 'ch 12 was literally on the review sheet jun');
+    say(general, mila, t += 20000, '||i also did not read the review sheet||');
+    const plan = say(general, theo, t += 3 * M, '## game plan\n1. split ch 10–13 four ways\n2. everyone writes a one-page summary\n3. quiz each other at 4\n-# if you fall asleep you\'re buying breakfast', { pinned: now - 2.5 * H });
+    react(plan, '🔥', [mila, jun]);
+    say(general, theo, t += 20000, plan, { kind: 'pin' });
+    const poll = say(general, mila, t += 4 * M, '', { poll: { q: 'when are we actually sleeping', a: [{ text: 'after the summaries', emoji: '😴' }, { text: '4am', emoji: '🌙' }, { text: '6am', emoji: '☀️' }, { text: 'sleep is a myth', emoji: '💀' }], end: now + 5 * H, multi: false } });
+    for (const [aid, who] of [[0, theo], [3, jun], [3, mila]]) this.sql.exec('INSERT INTO votes (mid,aid,uid) VALUES (?,?,?)', poll, aid, who);
+    toUnfurl.push(say(general, jun, t += 6 * M, 'this got me through midterms https://www.youtube.com/watch?v=jfKfPfyJRdk'));
+    const split = say(general, theo, t += 5 * M, 'voice in 10? we can split the chapters');
+    react(split, '👍', [mila, jun]);
+    // thread off that message
+    const th = at(t + 30000);
+    this.sql.exec("INSERT INTO channels (id,sid,kind,name,parent,pmid,owner,pos) VALUES (?,?,'thread',?,?,?,?,0)", th, sid, 'chapter split', general, split, theo);
+    this.sql.exec('UPDATE messages SET thread=? WHERE id=?', th, split);
+    say(general, theo, t += 30000, th, { kind: 'thread' });
+    let tt = t;
+    say(th, theo, tt += 20000, 'mila: ch 10 (gases)\ntheo: ch 11 (solutions)\njun: ch 12 (kinetics) since you\'re so excited about it');
+    say(th, jun, tt += M, 'fair');
+    say(th, mila, tt += M, 'i\'ll take 13 too, equilibrium is easy');
+    react(say(th, theo, tt += M, `<@${uid}> want to take ch 11 with me?`), '👀', [mila]);
+    say(general, mila, t += 8 * M, 'my notes so far + the view from my desk', { att: [{ ...notes, alt: 'Handwritten notes on lined paper' }, { ...desk, alt: 'A laptop and a mug on a desk at night' }] });
+    const final = Math.floor((now + 9 * H) / 1000);
+    say(general, jun, t += 3 * M, `final starts <t:${final}:R>, <t:${final}:t> sharp`);
+    const hummed = say(general, theo, t += 6 * M, '', { att: [voice], flags: F_VOICE });
+    react(hummed, '🎵', [mila]);
+    react(say(general, jun, t += M, 'theo humming at 2am should be illegal', { reply: hummed }), '😭', [mila, theo]);
+    say(general, mila, t += 2 * M, 'ok focusing now. phones down', { edited: t + 40000 });
+
+    // #homework-help
+    let th2 = now - 5 * H;
+    const code = say(help, mila, th2, 'activation energy from two rate constants:\n```py\nimport math\nk1, k2 = 0.012, 0.048   # 1/s\nT1, T2 = 298, 318       # K\nEa = 8.314 * math.log(k2 / k1) / (1/T1 - 1/T2)\nprint(f"Ea = {Ea / 1000:.1f} kJ/mol")\n```');
+    react(code, '🧠', [jun, theo]);
+    say(help, jun, th2 += 3 * M, 'wait why is it `1/T1 - 1/T2` and not the other way');
+    say(help, theo, th2 += 2 * M, 'k2 > k1 so the log is positive, and 1/T1 > 1/T2 so that\'s positive too. flip both and you get the same answer');
+    toUnfurl.push(say(help, jun, th2 += 2 * M, 'found the page for it https://en.wikipedia.org/wiki/Arrhenius_equation'));
+    say(help, mila, th2 += 4 * M, '> rate roughly doubles every 10 °C\nthat\'s the rule of thumb they always put on the test');
+    say(help, uid === mila ? theo : mila, th2 += M, '- **zero order**: [A] vs t is linear\n- **first order**: ln[A] vs t is linear\n- **second order**: 1/[A] vs t is linear');
+
+    // forward + silent + ping back in #general
+    const fwdSrc = this.one('SELECT * FROM messages WHERE id=?', code);
+    say(general, jun, t += 3 * M, 'putting this here so i stop losing it', { fwd: { ch: help, sid, id: code, author: mila, body: fwdSrc.body, att: [], at: now - 5 * H, flags: 0 } });
+    say(general, theo, t += 2 * M, 'going quiet for a bit, ping me if the quiz starts', { flags: F_SILENT });
+    say(general, theo, t += 4 * M, `<@${uid}> you in? we saved you ch 11`);
+
+    // #clips
+    say(clips, theo, now - 22 * H, 'saved this for the group chat archive');
+    react(say(clips, theo, now - 2 * H, 'my sleep schedule this week. do not look', { att: [{ ...sched, spoiler: true, alt: 'Bar chart of hours slept per night' }] }), '💀', [mila, jun]);
+
+    // reads: announcements + help are read, the rest is new
+    for (const ch of [help]) { const l = this.one('SELECT last FROM channels WHERE id=?', ch).last; this.sql.exec('INSERT OR REPLACE INTO reads (uid,ch,last) VALUES (?,?,?)', uid, ch, l); }
+
+    // DM with Mila
+    const dm = at(now - 3.5 * H);
+    this.sql.exec("INSERT INTO channels (id,sid,kind) VALUES (?,NULL,'dm')", dm);
+    this.sql.exec('INSERT INTO dm_members (ch,uid,accepted) VALUES (?,?,1)', dm, uid);
+    this.sql.exec('INSERT INTO dm_members (ch,uid,accepted) VALUES (?,?,1)', dm, mila);
+    let td = now - 40 * M;
+    say(dm, mila, td, 'hey! welcome to Suspense');
+    say(dm, mila, td += 20000, 'this is a dm. reply and i\'ll answer, or call me from the top right');
+    say(dm, mila, td += 20000, 'right-click any message to see everything you can do with it');
+
+    // group
+    const grp = at(now - 6 * H);
+    this.sql.exec("INSERT INTO channels (id,sid,kind,owner,name) VALUES (?,NULL,'dm',?,?)", grp, theo, 'night owls');
+    for (const m of [theo, uid, mila, jun]) this.sql.exec('INSERT INTO dm_members (ch,uid,accepted) VALUES (?,?,1)', grp, m);
+    let tg = now - 6 * H;
+    say(grp, theo, tg, 'night owls', { kind: 'rename' });
+    say(grp, theo, tg += M, 'made a group for the 4am quiz');
+    say(grp, jun, tg += 2 * M, 'why does the group not have a picture');
+    react(say(grp, mila, tg += M, 'because theo has no taste'), '💀', [jun], 1);
+    say(grp, theo, tg += 30 * M, 'quiz questions are in #general, go vote on the poll');
+
+    // a message request from a stranger
+    const req = at(now - 25 * M);
+    this.sql.exec("INSERT INTO channels (id,sid,kind) VALUES (?,NULL,'dm')", req);
+    this.sql.exec('INSERT INTO dm_members (ch,uid,accepted) VALUES (?,?,1)', req, pia);
+    this.sql.exec('INSERT INTO dm_members (ch,uid,accepted) VALUES (?,?,0)', req, uid);
+    say(req, pia, now - 25 * M, 'hey, are you in 3rd period chem? i think i found your notes in the library');
+
+    // friends + a pending request
+    for (const f of [mila, theo, jun]) {
+      this.sql.exec("INSERT OR REPLACE INTO relations (a,b,state,at) VALUES (?,?,'friend',?)", uid, f, now);
+      this.sql.exec("INSERT OR REPLACE INTO relations (a,b,state,at) VALUES (?,?,'friend',?)", f, uid, now);
+    }
+    this.sql.exec("INSERT OR REPLACE INTO relations (a,b,state,at) VALUES (?,?,'in',?)", uid, nova, now);
+    this.sql.exec("INSERT OR REPLACE INTO relations (a,b,state,at) VALUES (?,?,'out',?)", nova, uid, now);
+
+    // a saved message whose reminder pops 90 seconds in
+    this.sql.exec('INSERT OR REPLACE INTO saved (uid,mid,at,remind,fired) VALUES (?,?,?,?,0)', uid, plan, now, now + 90000);
+    this.armAlarm();
+
+    for (const id of toUnfurl) this.ctx.waitUntil(this.unfurl(id).catch(() => {}));
+  },
+
+  isDemo(uid) {
+    if (!this._demo) this._demo = new Set(this.all('SELECT id FROM users WHERE demo=1').map(r => r.id));
+    return this._demo.has(uid);
+  },
+
+  // demo people answer DMs, groups and @mentions
+  demoReply(me, ch, msg) {
+    if (me.demo || !msg || msg.kind !== 'msg') return;
+    let who = [];
+    if (!ch.sid) who = this.all('SELECT uid FROM dm_members WHERE ch=? AND uid<>?', ch.id, me.id).map(r => r.uid).filter(u => this.isDemo(u));
+    else who = [...(msg.body || '').matchAll(/<@([a-z0-9]+)>/g)].map(x => x[1]).filter(u => this.isDemo(u));
+    if (!who.length) return;
+    const uid = who[Math.floor(Math.random() * who.length)];
+    const u = this.one('SELECT * FROM users WHERE id=?', uid);
+    const lines = REPLIES[u.name] || ['hey'];
+    this._demoN = (this._demoN || 0) + 1;
+    const body = lines[(this._demoN + u.name.length) % lines.length];
+    const aud = this.audience(ch);
+    setTimeout(() => this.send(aud, { t: 'typing', ch: ch.id, uid }), 700);
+    setTimeout(() => {
+      try { this.postMessage(u, ch.id, { body: ch.sid ? `<@${me.id}> ${body}` : body }, { internal: true }); } catch {}
+    }, 1600 + body.length * 45);
+  },
+};

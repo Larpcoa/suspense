@@ -29,6 +29,16 @@ async function fetchPreview(url) {
   let u;
   try { u = new URL(url); } catch { return null; }
   if (!/^https?:$/.test(u.protocol) || privateHost(u.hostname)) return null;
+  const ytm = url.match(/(?:youtube\.com\/(?:watch\?(?:.*&)?v=|shorts\/|embed\/|live\/)|youtu\.be\/)([\w-]{11})/);
+  if (ytm) {
+    // YouTube blocks page scrapes from datacenters; oEmbed is the supported route
+    let o = null;
+    try {
+      const r = await fetch('https://www.youtube.com/oembed?format=json&url=' + encodeURIComponent('https://www.youtube.com/watch?v=' + ytm[1]), { headers: { 'user-agent': UA } });
+      if (r.ok) o = await r.json();
+    } catch {}
+    return { type: 'youtube', url, vid: ytm[1], large: true, site: 'YouTube' + (o && o.author_name ? ' · ' + String(o.author_name).slice(0, 80) : ''), title: o && o.title ? String(o.title).slice(0, 256) : 'YouTube video', desc: '', color: '#ff0033', raw: `https://i.ytimg.com/vi/${ytm[1]}/hqdefault.jpg` };
+  }
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), 5000);
   let r;
@@ -91,6 +101,7 @@ export const features = {
   },
 
   visibleOnline(uid) {
+    if (this.isDemo && this.isDemo(uid)) return true;
     if (!this.online(uid)) return false;
     const u = this.one('SELECT presence FROM users WHERE id=?', uid);
     return !!u && u.presence !== 'invisible';
@@ -374,7 +385,7 @@ export const features = {
     let reply = null;
     if (m.reply) {
       const r = this.one('SELECT id, author, body, att, kind FROM messages WHERE id=?', m.reply);
-      reply = r ? { id: r.id, author: r.author, body: r.body.slice(0, 200), att: !!(r.att && r.att !== '[]') } : { id: m.reply, gone: true };
+      reply = r ? { id: r.id, author: r.author, body: r.body.slice(0, 200), att: !!(r.att && r.att !== '[]'), flags: r.flags || 0, poll: r.poll ? { q: JSON.parse(r.poll).q } : null } : { id: m.reply, gone: true };
     }
     const out = {
       id: m.id, ch: m.ch, author: m.author, body: m.body, kind: m.kind, edited: m.edited, flags: m.flags || 0,
@@ -510,6 +521,7 @@ export const features = {
       this.send(aud, { t: 'thread', ch: ch.parent, mid: ch.pmid, thread: info });
     }
     if (!(flags & F_NOEMBED) && /https?:\/\//.test(body)) this.unfurl(id).catch(e => console.error('unfurl', e && e.message));
+    if (!opts.internal && this.demoReply) this.demoReply(me, ch, out);
     return json(out);
   },
 
@@ -573,7 +585,7 @@ export const features = {
 
   async preview(url) {
     const c = this.one('SELECT data, at FROM previews WHERE url=?', url);
-    if (c && Date.now() - c.at < 6 * 3600000) return c.data ? JSON.parse(c.data) : null;
+    if (c && Date.now() - c.at < (c.data ? 6 * 3600000 : 5 * 60000)) return c.data ? JSON.parse(c.data) : null;
     let data = null;
     try { data = await fetchPreview(url); } catch {}
     if (data && data.raw) { data.image = await proxied(this.env.PROXY_KEY, data.raw); }
