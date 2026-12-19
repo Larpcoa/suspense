@@ -9,6 +9,7 @@ import { pollModal, scheduleModal, scheduledList, remindMenu, forwardModal, atta
 import { pinsPanel, placeLabel, jumpTo, msgPreview } from './panels.js';
 import { blockUser, groupIcon } from './social.js';
 import { navigate } from './app.js';
+import * as MOD from './mod.js';
 
 const GROUP_MS = 7 * 60 * 1000;
 const drafts = new Map();
@@ -120,8 +121,43 @@ export function chatView(chId, opts = {}) {
     rename: { ic: 'edit', text: (m) => [who(m.author), ' renamed the group to ', h('b', null, m.body)] },
   };
 
+  function automodEl(m) {
+    let d = {};
+    try { d = JSON.parse(m.body); } catch { /* old */ }
+    const t = idTime(m.id);
+    const where = d.ch && S.channels.get(d.ch);
+    const tag = d.raid ? 'Raid protection' : d.blocked ? (d.join ? 'Blocked join' : 'Blocked') : 'Flagged';
+    return h('div.msg.sys-msg.am-alert', { dataset: { id: m.id } },
+      h('div.gutter', null, h('span.am-badge' + (d.blocked || d.raid ? '.bad' : ''), null, icon(d.raid ? 'alert' : 'shield', 'sm'))),
+      h('div.am-card', null,
+        h('div.am-card-top', null, h('b', null, 'AutoMod'), h('span.am-tag' + (d.blocked || d.raid ? '.bad' : ''), null, tag), d.rule ? h('span.dim', null, d.rule) : null, h('time', { title: fullDate(t) }, stampOf(t))),
+        d.raid ? h('div', null, `${d.joins} people joined in ${d.secs}s. New joins are paused until ${new Date(d.until).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}.`)
+          : h('div.am-who', null, avatar(m.author, 20, { deco: false }), h('b.sys-who', { onclick: (e) => profileCard(e.currentTarget, m.author) }, displayName(m.author, sid)),
+            d.join ? h('span.dim', null, ' tried to join') : where ? h('span.dim', null, ' in #' + where.name) : null),
+        d.body ? h('div.am-body', null, d.hit && !d.raid ? hl(d.body, d.hit) : d.body) : null,
+        d.tout ? h('div.dim.small', null, `Timed out for ${d.tout >= 86400 ? Math.round(d.tout / 86400) + ' day' + (d.tout >= 172800 ? 's' : '') : Math.round(d.tout / 60) + ' min'}`) : null,
+        !d.raid && server && m.author !== S.me.id && MOD.memberModItems(sid, m.author).length ? h('div.am-acts', null, MOD.memberModItems(sid, m.author).slice(0, 4).map(i => h('button.btn.small' + (i.danger ? '.danger' : ''), { onclick: i.run }, i.label))) : null));
+  }
+  const hl = (body, hit) => {
+    const i = body.toLowerCase().indexOf(String(hit).toLowerCase());
+    if (i < 0) return body;
+    return [body.slice(0, i), h('mark.am-hit', null, body.slice(i, i + hit.length)), body.slice(i + hit.length)];
+  };
+  const blurMedia = (m) => {
+    if (m.author === S.me.id) return false;
+    if (server) {
+      const lvl = server.mediaf || 0;
+      if (lvl === 2) return true;
+      if (lvl === 1) return !rolesOf(S.servers.get(sid) || server, m.author).some(r => r.id !== sid);
+      return false;
+    }
+    const pref_ = localStorage.getItem('suspense.sensitive') || 'strangers';
+    return pref_ === 'all' || (pref_ === 'strangers' && S.rel[m.author] !== 'friend');
+  };
+
   function msgEl(m, compact) {
     const t = m.nonce ? Date.now() : idTime(m.id);
+    if (m.kind === 'automod') return automodEl(m);
     if (SYS[m.kind]) {
       const sd = SYS[m.kind];
       return h('div.msg.sys-msg', { dataset: { id: m.id } },
@@ -148,12 +184,24 @@ export function chatView(chId, opts = {}) {
     }
     if (m.fwd) content.append(fwdEl(m));
     content.append(bodyEl(m));
-    if (m.att && m.att.length) content.append(attsEl(m.att, m));
+    if (m.att && m.att.length) {
+      const atts = attsEl(m.att, m);
+      if (m.att.some(a => a.type === 'gif' || (a.mime && /^(image|video)\//.test(a.mime))) && blurMedia(m)) {
+        atts.classList.add('media-blur');
+        atts.append(h('button.media-reveal', { onclick: (e) => { e.stopPropagation(); atts.classList.remove('media-blur'); e.currentTarget.remove(); } }, icon('eyeOff', 'sm'), 'Sensitive media? Click to show'));
+      }
+      content.append(atts);
+    }
     if (m.poll) content.append(pollEl(m));
     if (m.embeds && m.embeds.length && !(m.flags & F_NOEMBED)) content.append(embedsEl(m));
     if (m.thread) content.append(threadChip(m.thread));
     if (m.reactions && m.reactions.length) content.append(reactsEl(m));
     el.append(content);
+    if ((m.flags & 128) && !mine && S.rel[m.author] !== 'friend' && localStorage.getItem('suspense.dmspam') !== 'off') {
+      el.classList.add('spam-hid');
+      content.prepend(h('div.spam-bar', null, icon('alert', 'sm'), h('span', null, 'Possible spam from someone you don\'t know'),
+        h('button.btn.small', { onclick: () => el.classList.remove('spam-hid') }, 'Show')));
+    }
     if (!m.nonce) {
       el.append(toolsEl(m, mine));
       el.addEventListener('contextmenu', (e) => {
@@ -431,7 +479,9 @@ export function chatView(chId, opts = {}) {
       devMode() ? { label: 'Copy message ID', icon: 'hashId', run: () => copyText(m.id) } : null,
       m.embeds && m.embeds.length && (mine || canManage) ? { label: 'Remove embeds', icon: 'x', run: () => api('DELETE', `/messages/${m.id}/embeds`) } : null,
       m.poll && mine && Date.now() < m.poll.end ? { label: 'End poll now', icon: 'poll', run: () => api('POST', `/messages/${m.id}/endpoll`) } : null,
-      canDel ? '-' : null,
+      canDel || !mine ? '-' : null,
+      !mine && server ? (() => { const it = MOD.memberModItems(sid, m.author); return it.length ? { label: 'Moderate ' + displayName(m.author, sid), icon: 'shield', run: () => menu(nodes.get(m.id) || anchor, it, { place: 'left-start' }) } : null; })() : null,
+      !mine && m.kind === 'msg' ? { label: 'Report message', icon: 'flag', danger: true, run: () => MOD.reportModal({ kind: 'msg', target: m.id, sid: ch.sid || null, preview: h('div.rep-preview', null, h('b', null, displayName(m.author, sid)), h('span', null, (plain(m.body || '') || 'attachment').slice(0, 200))) }) } : null,
       canDel ? { label: 'Delete message', icon: 'trash', danger: true, run: () => del(m) } : null,
     ];
     menu(anchor, items, { place });
@@ -774,7 +824,7 @@ export function chatView(chId, opts = {}) {
       let sendOpts = {};
       if (text.startsWith('/') && COMMANDS.some(c => text.slice(1).split(/\s/)[0].toLowerCase() === c.name)) {
         let r;
-        try { r = await runCommand(text, { chId, encode: (t) => encode(t, server && server.id), openGifs: (q) => openPicker(gifBtn, { tab: 'gif', query: q, onEmoji: insertEmoji, onGif: (g) => send({ gif: g }) }) }); }
+        try { r = await runCommand(text, { chId, sid, encode: (t) => encode(t, server && server.id), openGifs: (q) => openPicker(gifBtn, { tab: 'gif', query: q, onEmoji: insertEmoji, onGif: (g) => send({ gif: g }) }) }); }
         catch (x) { toast(x.message, true); return; }
         if (!r) { ta.value = ''; drafts.delete(chId); grow(); closeAc(); return; }
         if (r.keep) { ta.value = r.body + ' '; grow(); return; }
@@ -846,7 +896,7 @@ export function chatView(chId, opts = {}) {
       const cmd = /^\/(\w*)$/.exec(before);
       if (cmd) {
         const q = cmd[1].toLowerCase();
-        const items = COMMANDS.filter(c => c.name.startsWith(q)).map(c => ({ glyph: icon('slash', 'sm'), label: '/' + c.name + (c.arg ? ` ` : ''), dim: c.desc, insert: `/${c.name} `, argHint: c.arg }));
+        const items = COMMANDS.filter(c => c.name.startsWith(q) && (!c.perm || (server && c.perm.split('|').some(p => P(p))))).map(c => ({ glyph: icon('slash', 'sm'), label: '/' + c.name + (c.arg ? ` ` : ''), dim: c.desc, insert: `/${c.name} `, argHint: c.arg }));
         if (!items.length) return closeAc();
         ac = { items, sel: 0, start: 0, end: pos, kind: '/' };
         return drawAc();
@@ -906,6 +956,11 @@ export function chatView(chId, opts = {}) {
     ta.addEventListener('keydown', (e) => {
       if (ac) {
         if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); ac.sel = (ac.sel + (e.key === 'ArrowDown' ? 1 : -1) + ac.items.length) % ac.items.length; drawAc(); return; }
+        if (e.key === 'Enter' && ac.kind === '/' && !e.shiftKey) {
+          const typed = ta.value.trim().slice(1).toLowerCase();
+          const c = COMMANDS.find(x => x.name === typed);
+          if (c && !c.arg) { closeAc(); e.preventDefault(); send(); return; }
+        }
         if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); acceptAc(); return; }
         if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeAc(); return; }
       }
@@ -1006,6 +1061,11 @@ export function chatView(chId, opts = {}) {
         gate.append(h('div', null, 'Agree to the rules to start talking'), h('div.gate-acts', null, h('button.btn.small.primary', { onclick: () => import('./srv.js').then(m => m.rulesModal(sv)) }, 'Read rules')));
       } else if (cur.kind === 'thread' && cur.archived) {
         gate.append(h('div', null, 'This thread is closed'), (cur.owner === S.me.id || P('manageThreads')) ? h('div.gate-acts', null, h('button.btn.small', { onclick: () => api('PATCH', `/channels/${chId}`, { archived: false }) }, 'Reopen')) : null);
+      } else if (server && MOD.isTimedOut(sid)) {
+        const until = S.servers.get(sid).touts[S.me.id];
+        const tl = h('b', null, MOD.left(until));
+        gate.append(h('div.tout-gate', null, icon('clock', 'sm'), h('span', null, 'You\'re timed out. You can talk again in '), tl));
+        const iv = setInterval(() => { if (!tl.isConnected) return clearInterval(iv); if (Date.now() >= until) { clearInterval(iv); refresh(); } else tl.textContent = MOD.left(until); }, 1000);
       } else if (server && !canSend()) {
         gate.append(h('div.dim', null, icon('lock', 'sm'), ' You can\'t send messages here'));
       } else if (d && isRequest(d)) {

@@ -253,7 +253,27 @@ export const COMMANDS = [
   { name: 'status', desc: 'Sets your custom status', arg: 'text' },
   { name: 'msg', desc: 'Sends a direct message', arg: '@user message' },
   { name: 'timestamp', desc: 'Inserts a time that shows in everyone\'s time zone', arg: 'time' },
+  { name: 'timeout', desc: 'Times someone out', arg: '@user 10m reason', perm: 'timeout' },
+  { name: 'warn', desc: 'Warns someone', arg: '@user reason', perm: 'timeout|kick|ban|manageMessages' },
+  { name: 'kick', desc: 'Kicks someone', arg: '@user reason', perm: 'kick' },
+  { name: 'ban', desc: 'Bans someone', arg: '@user reason', perm: 'ban' },
+  { name: 'purge', desc: 'Deletes recent messages here', arg: 'count @user', perm: 'manageMessages' },
+  { name: 'lock', desc: 'Only mods can talk here', perm: 'manageChannels' },
+  { name: 'unlock', desc: 'Lets everyone talk here again', perm: 'manageChannels' },
+  { name: 'slowmode', desc: 'Sets slowmode here', arg: '10s, 1m, off', perm: 'manageChannels' },
 ];
+const SPAN = { s: 1, m: 60, h: 3600, d: 86400, w: 604800 };
+const parseSpan = (t) => { const m = /^(\d+)\s*([smhdw])?$/i.exec(t || ''); return m ? +m[1] * SPAN[(m[2] || 'm').toLowerCase()] : null; };
+async function who(arg, sid) {
+  const m = /^<@([a-z0-9]+)>|^@?([a-z0-9_.]{2,24})/i.exec(arg || '');
+  if (!m) throw new Error('Mention someone first');
+  const { S } = await import('./state.js');
+  const s = S.servers.get(sid);
+  let uid = m[1];
+  if (!uid) uid = s.members.find(u => (S.users[u] || {}).name === m[2].toLowerCase());
+  if (!uid) throw new Error('Not in this server: ' + m[0]);
+  return { uid, rest: arg.slice(m[0].length).trim() };
+}
 
 // Returns { body, opts } to send, or null if the command handled itself.
 export async function runCommand(text, ctx) {
@@ -273,6 +293,41 @@ export async function runCommand(text, ctx) {
     case 'gif': ctx.openGifs(arg); return null;
     case 'schedule': if (!arg) { toast('Write the message after /schedule', true); return null; } scheduleModal(ctx.chId, ctx.encode(arg)); return null;
     case 'scheduled': scheduledList(ctx.chId); return null;
+    case 'timeout': case 'warn': case 'kick': case 'ban': {
+      if (!ctx.sid) { toast('Only works in servers', true); return null; }
+      try {
+        const { uid, rest } = await who(arg, ctx.sid);
+        if (cmd === 'timeout') {
+          const mm = /^(\S+)\s*([\s\S]*)$/.exec(rest);
+          const secs = mm && parseSpan(mm[1]);
+          await api('PUT', `/servers/${ctx.sid}/timeouts/${uid}`, { secs: secs || 600, reason: secs ? mm[2] : rest });
+          toast(`Timed out for ${secs ? mm[1] : '10m'}`);
+        } else if (cmd === 'warn') { if (!rest) throw new Error('Add a reason'); await api('POST', `/servers/${ctx.sid}/warns/${uid}`, { reason: rest }); toast('Warning sent'); }
+        else if (cmd === 'kick') { await api('POST', `/servers/${ctx.sid}/kick`, { uid, reason: rest }); toast('Kicked'); }
+        else { await api('POST', `/servers/${ctx.sid}/bans`, { uid, reason: rest, purge: 0 }); toast('Banned'); }
+      } catch (x) { toast(x.message, true); }
+      return null;
+    }
+    case 'purge': {
+      const mm = /^(\d+)\s*([\s\S]*)$/.exec(arg);
+      if (!mm) { toast('Try /purge 20 or /purge 20 @name', true); return null; }
+      try {
+        const b = { count: Math.min(+mm[1], 100) };
+        if (mm[2]) b.user = (await who(mm[2], ctx.sid)).uid;
+        const r = await api('POST', `/channels/${ctx.chId}/purge`, b);
+        toast(`Deleted ${r.deleted} message${r.deleted === 1 ? '' : 's'}`);
+      } catch (x) { toast(x.message, true); }
+      return null;
+    }
+    case 'lock': case 'unlock':
+      try { await api('POST', `/channels/${ctx.chId}/lock`, { on: cmd === 'lock' }); toast(cmd === 'lock' ? 'Locked. Only mods can talk' : 'Unlocked'); } catch (x) { toast(x.message, true); }
+      return null;
+    case 'slowmode': {
+      const secs = /^(off|0)$/i.test(arg) ? 0 : parseSpan(arg);
+      if (secs == null) { toast('Try /slowmode 10s or /slowmode off', true); return null; }
+      try { await api('PATCH', `/channels/${ctx.chId}`, { slow: Math.min(secs, 21600) }); toast(secs ? 'Slowmode on' : 'Slowmode off'); } catch (x) { toast(x.message, true); }
+      return null;
+    }
     case 'status': await api('PATCH', '/me', { status: arg, suntil: null }); toast(arg ? 'Status set' : 'Status cleared'); return null;
     case 'msg': {
       const mm = /^@?([a-z0-9_.]{2,24})\s+([\s\S]+)$/i.exec(arg);

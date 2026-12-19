@@ -6,6 +6,7 @@ import { modal, formModal, confirmModal, avatar, pickFile } from './ui.js';
 import { call, switchMic, switchSpeaker, getMicLevel, keyLabel, pttKey, refreshInputMode, camFx, camFxPref, setCamFx, CAM_FILTERS, goLivePref, setGoLive } from './voice.js';
 import * as PF from './profile.js';
 import * as LK from './look.js';
+import * as MOD from './mod.js';
 
 const COLORS = ['#c2410c', '#0f766e', '#4d7c0f', '#1d4ed8', '#9333ea', '#be123c', '#a16207', '#0e7490', '#7c2d12', '#15803d', '#6d28d9', '#b45309'];
 
@@ -313,6 +314,14 @@ export function userSettings(start = 'profile') {
         h('div.row-set', null, h('span', null, 'Who can message you'), seg),
         h('div.row-set', null, h('span', null, 'Read receipts'), toggle(pref('receipts') !== 'off', (v) => api('PUT', '/prefs', { k: 'receipts', v: v ? null : 'off' }))),
         h('div.row-set', null, h('span', null, 'Show when I\'m typing'), toggle(localStorage.getItem('suspense.silentTyping') !== '1', (v) => localStorage.setItem('suspense.silentTyping', v ? '0' : '1'))),
+        h('div.row-set', null, h('span', null, 'Hide likely spam', h('small.dim', null, 'In DMs from people you don\'t know.')), toggle(localStorage.getItem('suspense.dmspam') !== 'off', (v) => localStorage.setItem('suspense.dmspam', v ? 'on' : 'off'))),
+        h('div.row-set', null, h('span', null, 'Blur images in DMs from'), (() => {
+          const cur = localStorage.getItem('suspense.sensitive') || 'strangers';
+          const el = h('select.input.sel', { onchange: () => localStorage.setItem('suspense.sensitive', el.value) });
+          for (const [v, l] of [['off', 'Nobody'], ['strangers', 'People I don\'t know'], ['all', 'Everyone']]) el.append(h('option', { value: v, selected: v === cur }, l));
+          return el;
+        })()),
+        h('h3', null, 'Security'), MOD.mfaSection(),
         h('div.row-set', null, h('span', null, 'Blocked people'), h('button.btn.small', { onclick: () => { close(); localStorage.setItem('suspense.friendsTab', 'blocked'); history.pushState(null, '', '/'); dispatchEvent(new PopStateEvent('popstate')); } }, 'View')));
       return wrap;
     };

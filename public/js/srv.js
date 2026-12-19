@@ -10,6 +10,7 @@ import { openPicker, emojiGlyph } from './pickers.js';
 import { PERMS, LABEL, CHANNEL_PERMS, parse } from './perms.js';
 import { render } from './markdown.js';
 import { playSoundLocal } from './voice.js';
+import * as MOD from './mod.js';
 
 export const KIND_ICON = { text: 'hash', news: 'megaphone', forum: 'forum', media: 'image', voice: 'voice', stage: 'stage', category: 'folder', thread: 'thread' };
 const KIND_NAME = { text: 'Text', news: 'Announce', forum: 'Forum', media: 'Media', voice: 'Voice', stage: 'Stage' };
@@ -284,13 +285,20 @@ export function serverSettings(s0, navigate, start = 'overview') {
     if (P.has('manageServer')) tabs.push(['overview', 'Overview']);
     if (P.has('manageRoles')) tabs.push(['roles', 'Roles']);
     tabs.push(['emoji', 'Emoji'], ['sounds', 'Soundboard']);
-    if (P.has('manageRoles') || P.has('kick') || P.has('manageNicks')) tabs.push(['members', 'Members']);
+    if (P.has('manageRoles') || P.has('kick') || P.has('ban') || P.has('timeout') || P.has('manageNicks')) tabs.push(['members', 'Members']);
     if (P.has('manageServer')) tabs.push(['invites', 'Invites'], ['rules', 'Rules & onboarding'], ['template', 'Template']);
     if (P.has('viewInsights')) tabs.push(['insights', 'Insights']);
+    const mod = ['kick', 'ban', 'timeout', 'manageMessages'].some(x => P.has(x));
+    if (P.has('manageServer') || mod || P.has('viewAudit')) tabs.push('-');
+    if (P.has('manageServer')) tabs.push(['safety', 'Safety'], ['automod', 'AutoMod']);
+    if (mod) tabs.push(['reports', s.openReports ? `Reports · ${s.openReports}` : 'Reports']);
+    if (P.has('ban')) tabs.push(['bans', 'Bans']);
+    if (P.has('viewAudit')) tabs.push(['audit', 'Audit log']);
     if (owner) tabs.push('-', ['del', 'Delete server', true, () => { close(); deleteServer(s, navigate); }]);
     const shell = settingsShell(close, tabs, start, {
       overview: () => overviewPane(s), roles: () => rolesPane(s), emoji: () => emojiPane(s), sounds: () => soundsPane(s), members: () => membersPane(s),
       invites: () => invitesPane(s), rules: () => rulesPane(s), template: () => templatePane(s), insights: () => insightsPane(s),
+      safety: () => MOD.safetyPane(s), automod: () => MOD.automodPane(s), reports: () => MOD.reportsPane(s), bans: () => MOD.bansPane(s), audit: () => MOD.auditPane(s),
     });
     return shell.el;
   }, { wide: true, xl: true });
@@ -443,11 +451,20 @@ function membersPane(s0) {
   const q = h('input.input', { placeholder: 'Search members', oninput: () => draw() });
   const list = h('div.mem-list');
   const P = permsOf(s0.id);
+  let only = null;
+  const filt = h('select.input.sel', { onchange: async () => {
+    if (!filt.value) { only = null; return draw(); }
+    try { const d = await api('GET', `/servers/${s0.id}/search?f=${filt.value}&sort=${filt.value === 'recent' ? 'joined' : 'name'}`); Object.assign(S.users, d.users); only = d.members.map(m => m.uid); draw(); }
+    catch (x) { toast(x.message, true); }
+  } });
+  for (const [v, l] of [['', 'Everyone'], ['recent', 'Joined today'], ['new', 'New accounts'], ['tout', 'Timed out'], ['warned', 'Has warnings'], ['noroles', 'No roles'], ['noavatar', 'No avatar'], ['guest', 'Guests']]) filt.append(h('option', { value: v }, l));
   const draw = () => {
     clear(list);
     const s = live(s0);
     const term = q.value.trim().toLowerCase();
-    for (const uid of s.members) {
+    const pool = only ? only.filter(u => s.members.includes(u)) : s.members;
+    if (only && !pool.length) list.append(h('p.dim', null, 'Nobody matches.'));
+    for (const uid of pool) {
       const u = user(uid);
       if (term && !(u.name.includes(term) || (u.display || '').toLowerCase().includes(term) || ((s.nicks || {})[uid] || '').toLowerCase().includes(term))) continue;
       const chips = h('div.role-chips');
@@ -463,13 +480,14 @@ function membersPane(s0) {
       }
       const acts = [];
       if (P.has('manageNicks') || uid === S.me.id) acts.push({ label: 'Change nickname', icon: 'edit', run: () => nickModal(s, uid) });
-      if (P.has('kick') && uid !== s.owner && uid !== S.me.id) acts.push({ label: 'Kick', icon: 'out', danger: true, run: () => confirmModal(`Kick ${u.display}`, null, 'Kick', () => api('POST', `/servers/${s.id}/kick`, { uid })) });
+      acts.push(...MOD.memberModItems(s.id, uid));
       const more = h('button.icon-btn', { onclick: () => acts.length && menu(more, acts, { place: 'left-start' }) }, icon('dots', 'sm'));
-      list.append(h('div.mem-row', null, avatar(uid, 32), h('div.grow', null, h('b', { style: nameStyle(s.id, uid) }, displayName(uid, s.id)), h('span.dim', null, ' @' + u.name, uid === s.owner ? ' · owner' : '')), chips, acts.length ? more : null));
+      list.append(h('div.mem-row', null, avatar(uid, 32), h('div.grow', null, h('b', { style: nameStyle(s.id, uid) }, displayName(uid, s.id)), h('span.dim', null, ' @' + u.name, uid === s.owner ? ' · owner' : ''), MOD.isTimedOut(s.id, uid) ? h('span.tout-chip', null, icon('clock', 'sm'), MOD.left(s.touts[uid])) : null), chips, acts.length ? more : null));
     }
   };
   draw();
-  wrap.append(h('h2', null, `Members`), q, list);
+  const isMod = ['kick', 'ban', 'timeout', 'manageMessages'].some(x => P.has(x));
+  wrap.append(h('h2', null, `Members`), isMod ? h('div.mem-search', null, q, filt) : q, list);
   return wrap;
 }
 export function serverProfileModal(s) {

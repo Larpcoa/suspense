@@ -13,6 +13,7 @@ const PEOPLE = {
   ozzy: { display: 'Ozzy', color: '#0369a1', status: 'listening in', semoji: '🎧', presence: 'online', bio: '' },
   lux: { display: 'Lux', color: '#c2410c', status: '', semoji: null, presence: 'online', bio: 'orgo survivor' },
   ren: { display: 'Ren', color: '#4d7c0f', status: '', semoji: null, presence: 'idle', bio: '' },
+  freenitro: { display: 'FREE NITRO', color: '#5865f2', status: '', semoji: null, presence: 'invisible', bio: 'click my link' },
 };
 
 // Profile extras for the demo people (batch 4 showcase).
@@ -330,7 +331,7 @@ export const demo = {
       for (const u of who) this.sql.exec('INSERT INTO mroles (sid,uid,rid) VALUES (?,?,?)', sid, u, id);
       return id;
     };
-    role('mods', 3, '#34c06b', null, 'manageMessages,manageThreads,kick,timeout,manageNicks,mentionEveryone,manageEvents', true, [theo]);
+    const modsRole = role('mods', 3, '#34c06b', null, 'manageMessages,manageThreads,kick,ban,timeout,manageNicks,mentionEveryone,manageEvents,viewAudit', true, [theo]);
     role('night owls', 2, '#ff5a36', '#f59e0b', '', true, [mila, theo, uid]);
     role('lab rats', 1, '#3b82f6', '#22d3ee', '', false, [jun]);
     this.sql.exec("UPDATE servers SET descr=?, tag='NITE', tagcolor='#ff5a36', welcome=? WHERE id=?", 'chem final survival club. 4am quizzes, bad coffee, good notes.',
@@ -513,6 +514,41 @@ export const demo = {
     }
     this.sql.exec("INSERT OR REPLACE INTO relations (a,b,state,at) VALUES (?,?,'in',?)", uid, nova, now);
     this.sql.exec("INSERT OR REPLACE INTO relations (a,b,state,at) VALUES (?,?,'out',?)", nova, uid, now);
+
+    // ---------- moderation showcase ----------
+    const modlog = chan('text', 'mod-log', 9, 'AutoMod alerts and reports land here', catInfo);
+    this.sql.exec('UPDATE channels SET ow=? WHERE id=?', JSON.stringify([{ t: 'role', id: sid, allow: '', deny: 'view' }, { t: 'role', id: modsRole, allow: 'view', deny: '' }]), modlog);
+    const nitro = P.freenitro;
+    const audit = (tm, actor, action, target, extra) => this.sql.exec('INSERT INTO audit (id,sid,actor,action,target,extra) VALUES (?,?,?,?,?,?)', at(tm), sid, actor, action, target, extra ? JSON.stringify(extra) : null);
+    const rule = (tm, name, kind, cfg, acts, enabled = 1) => { this.sql.exec('INSERT INTO automod (id,sid,name,kind,cfg,acts,exempt,enabled) VALUES (?,?,?,?,?,?,?,?)', at(tm), sid, name, kind, JSON.stringify(cfg), JSON.stringify(acts), JSON.stringify({ roles: [modsRole], channels: [] }), enabled); audit(tm, uid, 'automod.create', null, { name }); };
+    rule(now - 29 * H, 'No answer keys', 'keyword', { words: ['answer key', '*answerkey*', 'leaked final'], regex: [], allow: [] }, { block: true, msg: 'Answer keys get you banned. Study instead.', alert: modlog, timeout: 0 });
+    rule(now - 29 * H, 'Scam links', 'keyword', { words: ['*free nitro*', '*nitro giveaway*', '*steamcommunity.ru*'], regex: [], allow: [] }, { block: true, msg: null, alert: modlog, timeout: 86400 });
+    rule(now - 29 * H, 'Mention spam', 'mentions', { limit: 5 }, { block: true, msg: null, alert: modlog, timeout: 600 });
+    rule(now - 29 * H, 'Caps lock', 'caps', { limit: 15 }, { block: false, msg: null, alert: modlog, timeout: 0 });
+    rule(now - 29 * H, 'Name filter', 'names', { words: ['*nitro*', '*giveaway*'], regex: [], allow: [] }, { block: true, msg: null, alert: modlog, timeout: 0 });
+    this.sql.exec('UPDATE servers SET verify=2, raid=? WHERE id=?', JSON.stringify({ on: true, joins: 10, secs: 10, minAge: 0, avatar: false, alert: modlog, lockMins: 30 }), sid);
+    audit(now - 29 * H, uid, 'server.safety', null, { keys: ['verify', 'raid'] });
+    audit(now - 28 * H, theo, 'channel.create', modlog, { name: 'mod-log', kind: 'text' });
+    // the scam bot: blocked, then banned
+    say(modlog, nitro, now - 20 * H, JSON.stringify({ uid: nitro, rule: 'Scam links', ch: general, hit: 'free nitro', body: 'FREE NITRO for everyone who joins in the next hour 🎁 steamcommunity.ru/gift', blocked: true, tout: 86400 }), { kind: 'automod' });
+    audit(now - 20 * H, nitro, 'automod.block', nitro, { rule: 'Scam links', ch: general, hit: 'free nitro' });
+    audit(now - 20 * H + 2 * M, theo, 'member.ban', nitro, { reason: 'scam links in #general', purged: 3 });
+    this.sql.exec('INSERT OR REPLACE INTO bans (sid,uid,by,reason,at) VALUES (?,?,?,?,?)', sid, nitro, theo, 'scam links in #general', now - 20 * H + 2 * M);
+    // a warning, a timeout, a flagged caps rant
+    this.sql.exec('INSERT INTO warns (id,sid,uid,by,reason,at) VALUES (?,?,?,?,?,?)', at(now - 2 * H), sid, P.ozzy, theo, 'airhorn during the AMA', now - 2 * H);
+    audit(now - 2 * H, theo, 'member.warn', P.ozzy, { reason: 'airhorn during the AMA' });
+    say(modlog, P.lux, now - 95 * M, JSON.stringify({ uid: P.lux, rule: 'Caps lock', ch: general, hit: 'too many capitals', body: 'WHY DOES CH 12 EXIST WHO ASKED FOR THIS', blocked: false, tout: 0 }), { kind: 'automod' });
+    audit(now - 95 * M, P.lux, 'automod.flag', P.lux, { rule: 'Caps lock', ch: general, hit: 'too many capitals' });
+    const tout = now + 47 * M;
+    this.sql.exec('UPDATE members SET tout=? WHERE sid=? AND uid=?', tout, sid, P.ren);
+    audit(now - 13 * M, theo, 'member.timeout', P.ren, { until: tout, reason: 'soundboard spam in Town hall' });
+    audit(now - 3 * H + 5 * M, mila, 'message.pin', theo, { ch: general, name: 'general' });
+    audit(now - 6 * H, theo, 'role.update', modsRole, { name: 'mods', keys: ['perms'] });
+    // an open report on a sketchy message, and one already handled
+    const leak = say(general, P.lux, now - 50 * M, 'q14 on the final is C. trust me, my cousin took it last year');
+    this.sql.exec('INSERT INTO reports (id,sid,by,kind,target,ch,snap,reason,note) VALUES (?,?,?,?,?,?,?,?,?)', at(now - 40 * M), sid, P.pia, 'msg', leak, general,
+      JSON.stringify({ author: P.lux, body: 'q14 on the final is C. trust me, my cousin took it last year', att: [], at: now - 50 * M }), 'other', 'pretty sure this counts as a leaked answer');
+    this.sql.exec("INSERT INTO reports (id,sid,by,kind,target,ch,snap,reason,note,state,handler,done) VALUES (?,?,?,?,?,?,?,?,?,'resolved',?,?)", at(now - 21 * H), sid, mila, 'user', nitro, null, null, 'scam', 'sent me a "gift" link in DMs', theo, now - 20 * H);
 
     // a saved message whose reminder pops 90 seconds in
     this.sql.exec('INSERT OR REPLACE INTO saved (uid,mid,at,remind,fired) VALUES (?,?,?,?,0)', uid, plan, now, now + 90000);

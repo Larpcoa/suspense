@@ -13,6 +13,7 @@ import { demo } from './demo.js';
 import { servers, migrateServers } from './servers.js';
 import { voice, migrateVoice } from './voice.js';
 import { profile, migrateProfile } from './profile.js';
+import { installMod, migrateMod } from './mod.js';
 import { features } from './features.js';
 export { newId };
 
@@ -59,6 +60,7 @@ export class Core {
     migrateServers(this.sql, addCol);
     migrateVoice(this.sql, addCol);
     migrateProfile(this.sql, addCol);
+    migrateMod(this.sql, addCol);
     addCol('messages', 'flags INTEGER NOT NULL DEFAULT 0');
     addCol('messages', 'embeds TEXT');
     addCol('messages', 'poll TEXT');
@@ -186,6 +188,7 @@ export class Core {
 
     if (route === 'POST /register') return this.register(await this.body(req));
     if (route === 'POST /login') return this.login(await this.body(req));
+    if (route === 'POST /login/:' && p[1] === 'mfa') return this.loginMfa(await this.body(req));
     if (route === 'POST /guest') return this.guest(req);
 
     const me = this.auth(req);
@@ -670,3 +673,4 @@ export class Core {
 
 Core.prototype.coreUpdateMe = Core.prototype.updateMe;
 Object.assign(Core.prototype, features, demo, servers, voice, profile);
+installMod(Core.prototype);

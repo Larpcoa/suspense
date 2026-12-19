@@ -75,14 +75,15 @@ Every item from the feature list, grouped into batches. `[x]` shipped, `[ ]` to 
 - [x] Keybinds editor, streamer mode, language
 
 ## Batch 5: moderation + safety
-- [ ] Ban (with purge), timeout, warn
-- [ ] AutoMod: keywords, regex, spam, mention spam, name filters; actions
-- [ ] Audit log
-- [ ] Verification levels, explicit image filter, DM spam filter
-- [ ] Raid protection, pause invites/DMs
-- [ ] Reports
-- [ ] Member search, bulk ban, mod view
-- [ ] 2FA for mods
+- [x] Ban (with purge), timeout, warn
+- [x] AutoMod: keywords, regex, spam, mention spam, name filters; actions
+- [x] Audit log
+- [x] Verification levels, explicit image filter, DM spam filter
+  - Media filter is rule-based blurring (by role or for strangers in DMs); real NSFW detection needs a classifier
+- [x] Raid protection, pause invites/DMs
+- [x] Reports (server mods; platform queue at GET /api/reports for usernames in the ADMINS var)
+- [x] Member search, bulk ban, mod view
+- [x] 2FA for mods (TOTP + backup codes, per-server requirement)
 
 ## Batch 6: developer platform + built-in bot features
 - [ ] Bot accounts, OAuth invite with permissions

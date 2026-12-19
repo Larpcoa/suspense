@@ -103,7 +103,10 @@ export function permsOf(sid, chId, uid = S.me.id) {
   const s = S.servers.get(sid);
   if (!s) return new Set();
   const ch = chId ? S.channels.get(chId) : null;
-  return ch ? channelPerms(srvShape(s), uid, myRids(s, uid), ch, (id) => S.channels.get(id)) : basePerms(srvShape(s), uid, myRids(s, uid));
+  const p = ch ? channelPerms(srvShape(s), uid, myRids(s, uid), ch, (id) => S.channels.get(id)) : basePerms(srvShape(s), uid, myRids(s, uid));
+  // timed out: read-only until it ends
+  if (s.touts && s.touts[uid] > Date.now() && !p.has('admin')) return new Set([...p].filter(x => x === 'view' || x === 'readHistory'));
+  return p;
 }
 export const can = (sid, perm, chId) => permsOf(sid, chId).has(perm);
 export function rolesOf(s, uid) {

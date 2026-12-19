@@ -93,6 +93,33 @@ async function invitePage(code, sock) {
     h('button.btn.link', { style: { marginTop: '10px', width: '100%' }, onclick: () => { sessionStorage.removeItem('suspense.invite'); history.replaceState(null, '', '/'); startApp(sock); } }, 'Not now'))));
 }
 
+// ---------- two-factor step ----------
+function mfaStep(ticket, adding) {
+  const formBox = document.querySelector('.auth-form');
+  clear(formBox);
+  const code = h('input.input.code-in', { inputMode: 'numeric', autocomplete: 'one-time-code', maxLength: 10, required: true, placeholder: '123456' });
+  const err = h('div.err', { style: { display: 'none' } });
+  const btn = h('button.btn.primary', { type: 'submit' }, 'Sign in');
+  formBox.append(h('form.view-enter', { onsubmit: async (e) => {
+    e.preventDefault();
+    btn.disabled = true; err.style.display = 'none';
+    try {
+      const r = await api('POST', '/login/mfa', { ticket, code: code.value });
+      setToken(r.token);
+      localStorage.setItem('suspense.hasAccount', '1');
+      if (location.pathname === '/login') history.replaceState(null, '', '/');
+      if (adding) { location.href = '/'; return; }
+      boot();
+    } catch (x) { err.textContent = x.message; err.style.display = 'block'; btn.disabled = false; code.select(); }
+  } },
+  h('div.auth-brand', null, logo(), 'Suspense'),
+  h('h1', null, 'Two-factor code'),
+  h('p.dim.auth-sub', null, 'From your authenticator app, or a backup code.'),
+  h('label.field', null, h('span', null, 'Code'), code), err, btn,
+  h('button.btn.link', { type: 'button', style: { marginTop: '6px', width: '100%' }, onclick: () => authScreen(adding) }, 'Back')));
+  code.focus();
+}
+
 // ---------- sign in / sign up ----------
 async function authScreen(adding) {
   let mode = adding ? 'login' : 'signup';
@@ -119,6 +146,7 @@ async function authScreen(adding) {
         err.style.display = 'none';
         try {
           const r = await api('POST', mode === 'signup' ? '/register' : '/login', { name: name.value, password: pass.value, display: display.value });
+          if (r.mfa) { mfaStep(r.ticket, adding); return; }
           setToken(r.token);
           localStorage.setItem('suspense.hasAccount', '1');
           if (location.pathname === '/login') history.replaceState(null, '', '/');

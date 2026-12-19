@@ -16,6 +16,7 @@ import { emojiGlyph } from './pickers.js';
 import { plateClass } from './cosmetics.js';
 import { activityLine, rememberAccount, accountsMenu } from './profile.js';
 import * as LK from './look.js';
+import * as MOD from './mod.js';
 
 let sock;
 let els = {};
@@ -123,7 +124,7 @@ export function startApp(socket) {
   on('raw:ring.declined', (m) => { if (call.ch === m.ch) toast(`${displayName(m.uid)} declined the call`); });
   on('raw:error', (m) => toast(m.error, true));
   on('event.start', (m) => { const e = m.event; if (e && (e.going || e.creator === S.me.id)) toast(`${e.name} is starting`); });
-  on('server', (sid) => { if (sid && sid === S.route.sid) { renderHead(); gateCheck(); if (view && view.refresh) view.refresh(); } });
+  on('server', (sid) => { if (sid && sid === S.route.sid) { renderHead(); renderSide(); gateCheck(); if (view && view.refresh) view.refresh(); } });
   on('channel', (id) => { if (id === S.route.ch && view && view.refresh) view.refresh(); });
 
   setProfileActions((uid) => {
@@ -135,6 +136,8 @@ export function startApp(socket) {
         : rel === 'out' ? { label: 'Cancel request', icon: 'x', run: () => api('DELETE', '/friends/' + uid) }
         : rel !== 'block' ? { label: rel === 'in' ? 'Accept friend request' : 'Add friend', icon: 'userPlus', run: () => api('POST', '/friends', { uid }).then(r => toast(r.state === 'friend' ? 'You\'re now friends' : 'Request sent')).catch(x => toast(x.message, true)) } : null,
       rel === 'block' ? { label: 'Unblock', icon: 'block', run: () => api('DELETE', '/blocks/' + uid) } : { label: 'Block', icon: 'block', danger: true, run: () => blockUser(uid) },
+      { label: 'Report', icon: 'flag', danger: true, run: () => MOD.reportModal({ kind: 'user', target: uid, sid: S.route.sid && S.servers.get(S.route.sid) && S.servers.get(S.route.sid).members.includes(uid) ? S.route.sid : null }) },
+      ...(S.route.sid && MOD.memberModItems(S.route.sid, uid).length ? ['-', ...MOD.memberModItems(S.route.sid, uid)] : []),
       '-',
       { label: 'Copy username', icon: 'copy', run: () => copyText(user(uid).name) },
       devMode() ? { label: 'Copy user ID', icon: 'hashId', run: () => copyText(uid) } : null,
@@ -388,10 +391,11 @@ function renderRail() {
 function serverMenu(anchor, s, place = 'bottom-start') {
   const owner = s.owner === S.me.id;
   const P = permsOf(s.id);
-  const settings = P.has('manageServer') || P.has('manageRoles') || P.has('kick') || P.has('viewInsights') || P.has('manageEmoji');
+  const settings = ['manageServer', 'manageRoles', 'kick', 'ban', 'timeout', 'manageMessages', 'viewAudit', 'viewInsights', 'manageEmoji'].some(x => P.has(x));
   menu(anchor, [
     P.has('createInvite') ? { label: 'Invite people', icon: 'userPlus', run: () => M.invite(s) } : null,
     settings ? { label: 'Server settings', icon: 'gear', run: () => M.serverSettings(s, navigate) } : null,
+    s.openReports ? { label: `Reports · ${s.openReports}`, icon: 'flag', run: () => M.serverSettings(s, navigate, 'reports') } : null,
     P.has('manageChannels') ? { label: 'Create channel', icon: 'plus', run: () => SV.createChannel(s, 'text', navigate) } : null,
     P.has('manageChannels') ? { label: 'Create category', icon: 'folder', run: () => SV.createCategory(s) } : null,
     { label: 'Events', icon: 'calendar', run: () => SV.eventsModal(s, navigate) },
@@ -404,6 +408,7 @@ function serverMenu(anchor, s, place = 'bottom-start') {
     '-',
     owner ? { label: 'Delete server', icon: 'trash', danger: true, run: () => M.deleteServer(s, navigate) }
       : { label: 'Leave server', icon: 'out', danger: true, run: () => M.leaveServer(s, navigate) },
+    owner ? null : { label: 'Report server', icon: 'flag', danger: true, run: () => MOD.reportModal({ kind: 'server', target: s.id }) },
   ], { place });
 }
 
@@ -422,6 +427,11 @@ function channelMenu(anchor, s, c, place = 'right-start') {
     manage && !isCat && c.kind !== 'thread' ? { label: 'Move to', icon: 'folder', run: () => SV.moveToMenu(anchor, s, c) } : null,
     manage && isCat ? { label: 'Create channel', icon: 'plus', run: () => SV.createChannel(s, 'text', navigate, c.id) } : null,
     manage ? { label: c.kind === 'thread' ? 'Edit thread' : isCat ? 'Edit category' : 'Edit channel', icon: 'gear', run: () => M.channelSettings(c) } : null,
+    manage && ['text', 'news', 'forum', 'media'].includes(c.kind) ? (() => {
+      const ev = (c.ow ? (typeof c.ow === 'string' ? JSON.parse(c.ow) : c.ow) : []).find(o => o.id === s.id);
+      const locked = !!(ev && String(ev.deny || '').split(',').includes('send'));
+      return { label: locked ? 'Unlock channel' : 'Lock channel', icon: 'lock', run: () => api('POST', `/channels/${c.id}/lock`, { on: !locked }).then(() => toast(locked ? 'Unlocked' : 'Locked. Only mods can talk')).catch(x => toast(x.message, true)) };
+    })() : null,
   ], { place });
 }
 
@@ -479,7 +489,7 @@ let sideKey = '';
 function renderSide() {
   const r = S.route;
   const sv = S.servers.get(r.sid) || {};
-  const key = r.view === 'server' ? 's:' + r.sid + ':' + sv.name + ':' + sv.banner + ':' + sv.tag + ':' + sv.tagcolor : 'dm';
+  const key = r.view === 'server' ? ['s', r.sid, sv.name, sv.banner, sv.tag, sv.tagcolor, sv.openReports, sv.invpause > Date.now(), sv.dmpause > Date.now(), MOD.isTimedOut(r.sid)].join(':') : 'dm';
   if (key === sideKey && els.sideBody) { renderSideLists(); return; }
   sideKey = key;
   sideSig = '';
@@ -488,8 +498,14 @@ function renderSide() {
   if (r.view === 'server') {
     const s = S.servers.get(r.sid);
     const head = h('button.side-head' + (s.banner ? '.has-banner' : ''), { onclick: () => serverMenu(head, s), style: s.banner ? { '--banner': `url(${fileUrl(s.banner)})` } : {} },
-      h('span.grow', null, s.name), s.tag ? h('span.stag', { style: { '--tc': s.tagcolor || 'var(--accent)' } }, s.tag) : null, icon('down', 'sm'));
+      h('span.grow', null, s.name), s.tag ? h('span.stag', { style: { '--tc': s.tagcolor || 'var(--accent)' } }, s.tag) : null,
+      s.openReports ? h('span.rep-count', { title: 'Open reports' }, s.openReports) : null, icon('down', 'sm'));
     side.append(head);
+    const pills = [];
+    if (s.invpause > Date.now()) pills.push(h('span.lock-pill', null, icon('lock', 'sm'), 'Invites paused'));
+    if (s.dmpause > Date.now()) pills.push(h('span.lock-pill', null, icon('lock', 'sm'), 'DMs paused'));
+    if (MOD.isTimedOut(s.id)) pills.push(h('span.lock-pill.warn', null, icon('clock', 'sm'), 'Timed out'));
+    if (pills.length) side.append(h('div.lock-pills', null, pills));
   } else {
     side.append(h('div.side-head', null, h('span.grow', null, 'Messages'),
       h('button.icon-btn', { title: 'New message', onclick: () => newMessageModal(openDm, navigate) }, icon('plus', 'sm'))));
