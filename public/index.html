@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<title>Suspense</title>
+<meta name="description" content="Group chat, voice and video for you and your people.">
+<meta name="theme-color" content="#111113">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/icon-192.png">
+<link rel="stylesheet" href="/css/app.css">
+<script>
+  (function () {
+    var t = localStorage.getItem('suspense.theme') || 'dark';
+    document.documentElement.dataset.theme = t;
+  })();
+</script>
+</head>
+<body>
+<div id="root"></div>
+<div id="layer"></div>
+<script type="module" src="/js/main.js"></script>
+</body>
+</html>

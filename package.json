@@ -1,0 +1,23 @@
+{
+  "name": "suspense",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "directories": {
+    "test": "test"
+  },
+  "scripts": {
+    "test": "node test/api.mjs",
+    "dev": "wrangler dev --port 8794",
+    "deploy": "wrangler deploy"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "module",
+  "devDependencies": {
+    "emojibase-data": "^18.0.0",
+    "wrangler": "^4.176.0",
+    "ws": "^8.23.4"
+  }
+}
