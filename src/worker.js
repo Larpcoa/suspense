@@ -1,4 +1,5 @@
 import { Core } from './core.js';
+import { signUrl } from './features.js';
 export { Core };
 
 const json = (d, s = 200, h = {}) => new Response(JSON.stringify(d), { status: s, headers: { 'content-type': 'application/json', ...h } });
@@ -8,6 +9,7 @@ export default {
     const url = new URL(req.url);
     const p = url.pathname;
     if (p === '/api/gifs') return gifs(url, env, ctx);
+    if (p.startsWith('/p/')) return imageProxy(req, url, env, ctx);
     if (p === '/api/ice') return ice(env);
     if (p === '/api/config') return json({ gifs: env.KLIPY_KEY ? 'klipy' : env.GIPHY_KEY ? 'giphy' : null });
     if (p.startsWith('/api/') || p === '/ws' || p.startsWith('/f/') || p.startsWith('/e/')) {
@@ -102,4 +104,24 @@ async function ice(env) {
     } catch {}
   }
   return json({ iceServers: servers });
+}
+
+// ---------- image proxy for link previews (signed URLs only) ----------
+async function imageProxy(req, url, env, ctx) {
+  const sig = url.pathname.split('/')[2] || '';
+  const target = url.searchParams.get('u') || '';
+  if (!target || sig !== await signUrl(env.PROXY_KEY, target)) return new Response('Forbidden', { status: 403 });
+  const cache = caches.default;
+  const key = new Request(`https://img-proxy.local/${sig}`);
+  const hit = await cache.match(key);
+  if (hit) return hit;
+  let r;
+  try { r = await fetch(target, { headers: { 'user-agent': 'Mozilla/5.0 (compatible; SuspenseBot/1.0)', accept: 'image/avif,image/webp,image/*' }, cf: { cacheTtl: 86400 } }); }
+  catch { return new Response('Not found', { status: 404 }); }
+  const type = (r.headers.get('content-type') || '').toLowerCase();
+  const len = +r.headers.get('content-length') || 0;
+  if (!r.ok || !/^image\/(png|jpe?g|gif|webp|avif)/.test(type) || len > 10e6) return new Response('Not found', { status: 404 });
+  const res = new Response(r.body, { headers: { 'content-type': type, 'cache-control': 'public, max-age=86400', 'x-content-type-options': 'nosniff', 'content-security-policy': "default-src 'none'" } });
+  ctx.waitUntil(cache.put(key, res.clone()));
+  return res;
 }

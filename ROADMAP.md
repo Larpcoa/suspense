@@ -1,0 +1,121 @@
+# Suspense roadmap
+
+Every item from the feature list, grouped into batches. `[x]` shipped, `[ ]` to do, `[-]` won't do (reason given).
+
+## Batch 1: messaging, DMs, notifications
+- [ ] Markdown: headers, lists, subtext, masked links, syntax-highlighted code blocks
+- [ ] Timestamps in each reader's time zone (`<t:unix:style>`)
+- [ ] Link previews / embeds
+- [ ] @everyone / @here, channel links (#channel)
+- [ ] Slash command menu with autocomplete
+- [ ] Silent messages
+- [ ] Scheduled messages
+- [ ] Spoiler images, alt text, image galleries
+- [ ] Voice messages with waveform
+- [ ] Polls with end time and results
+- [ ] Super reactions
+- [ ] Reply ping on/off
+- [ ] Threads
+- [ ] Forward messages
+- [ ] Pins + pinned list
+- [ ] Search with filters (from:, in:, has:, before:, after:, mentions:)
+- [ ] Jump to first unread, mark as unread
+- [ ] Saved messages + remind me
+- [ ] Copy message link / ID, message links jump to the message
+- [ ] Notification levels per server/channel, mute for a set time
+- [ ] Online / idle / DND / invisible, custom status with emoji + expiry
+- [ ] Mentions inbox
+- [ ] Group DMs (up to 10)
+- [ ] Message requests from strangers
+- [ ] Friends: add, pending, online, blocked; blocking
+- [ ] Read receipts (DMs/groups, can be turned off)
+- [x] Drafts per channel, typing indicators, unread badges, edit/delete, reactions, replies, GIFs, custom emoji, file uploads
+
+## Batch 2: servers, roles, community
+- [ ] Server banner, description, invite splash
+- [ ] Categories, drag-and-drop ordering, "Move to"
+- [ ] Announcement, forum (tags, sorting, guidelines), stage, media channels
+- [ ] Slowmode, age-restricted flag
+- [ ] Server folders with names + colors, server templates
+- [ ] Roles: colors (incl. gradient), icons, order, hoisting, ~40 permissions, per-channel overrides
+- [ ] Invite expiry + max uses, vanity URLs
+- [ ] Rules screening, onboarding questions, welcome screen, server guide
+- [ ] Server discovery, server tags
+- [ ] Events with RSVP
+- [ ] Follow announcement channels across servers
+- [ ] Soundboard
+- [ ] Server insights
+- [ ] Clan tags
+
+## Batch 3: voice, video, streaming
+- [x] Voice channels, DM calls, screen share, per-user volume, mute/deafen, echo cancellation, noise suppression, auto gain
+- [ ] Group calls in group DMs
+- [ ] Push-to-talk
+- [ ] Server mute/deafen (moderators)
+- [ ] Watch multiple streams, stream previews, Go Live quality settings
+- [ ] Stage channels (speakers, audience, raise hand)
+- [ ] Voice channel status
+- [ ] Activities (watch together, games in a call)
+- [ ] Background blur, camera filters
+- [ ] SFU for bigger calls
+- [ ] Device icons
+
+## Batch 4: profiles, customization
+- [ ] Banner, pronouns, profile theme colors, per-server nickname + avatar
+- [ ] Avatar decorations, profile effects, nameplates
+- [ ] Connected accounts
+- [ ] Badges
+- [ ] Rich presence (now playing)
+- [ ] Mutual servers/friends, friend nicknames, private notes
+- [ ] Multi-account switching
+- [ ] AMOLED + color themes, custom CSS, custom app icons
+- [ ] Compact/cozy, font size, zoom, reduced motion, saturation, TTS
+- [ ] Keybinds editor, streamer mode, language
+
+## Batch 5: moderation + safety
+- [ ] Ban (with purge), timeout, warn
+- [ ] AutoMod: keywords, regex, spam, mention spam, name filters; actions
+- [ ] Audit log
+- [ ] Verification levels, explicit image filter, DM spam filter
+- [ ] Raid protection, pause invites/DMs
+- [ ] Reports
+- [ ] Member search, bulk ban, mod view
+- [ ] 2FA for mods
+
+## Batch 6: developer platform + built-in bot features
+- [ ] Bot accounts, OAuth invite with permissions
+- [ ] Slash/user/message commands, autocomplete
+- [ ] Buttons, select menus, modals, rich embeds, components
+- [ ] Webhooks
+- [ ] Gateway events + intents, rate limits
+- [ ] Bot voice
+- [ ] Built-in: join-to-create voice, leveling, welcome cards, reaction/button roles, tickets, giveaways, starboard, reminders, birthdays, logging, counters, AFK, tags/auto-responders, economy, trivia/games, translate, TTS
+
+## Batch 7: privacy + encryption
+- [ ] End-to-end encryption (MLS) for DMs, groups and servers
+- [ ] Verified E2E calls
+- [ ] Disappearing messages, view-once media
+- [ ] Safety numbers / device verification, multi-device linking, encrypted backup
+- [ ] Sign in with Google, phone sign-in, email confirmation (needs keys)
+
+## Batch 8: from other apps
+- [ ] Stories / status (24h)
+- [ ] Live location, check-in
+- [ ] Translation
+- [ ] Chat themes, message effects
+- [ ] Broadcast channels, communities
+- [ ] Quick replies, auto-replies, labels
+- [ ] Canvases + lists, workflow builder
+- [ ] AI recaps + thread summaries
+- [ ] Desktop + mobile apps
+- [ ] Custom app icons (pick before installing the web app; switchable in the native apps)
+- [ ] Home screen widgets: write a note that shows on a friend's home screen (native iOS/Android)
+
+## Won't do
+- [-] Nitro paywall, shop, orbs, quests, boosts (nothing is paywalled; perks are free)
+- [-] FakeNitro, SpotifyCrack (piracy / pointless when nothing is paywalled)
+- [-] MessageLogger, snipe of deleted messages (conflicts with E2E and privacy)
+- [-] Console voice, VR, satellite messaging (platform deals / hardware)
+- [-] Payments, paid roles/subscriptions, catalogs (needs a registered business + KYC)
+- [-] Roblox verification, Pokémon/anime collecting clones (third-party IP)
+- [-] Office co-editing

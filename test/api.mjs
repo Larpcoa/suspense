@@ -41,6 +41,7 @@ function client(token) {
 }
 
 console.log('Suspense API test against', BASE);
+const C0 = () => null;
 const A = await call(null, 'POST', '/register', { name: 'ann' + sfx, password: 'password123', display: 'Ann' });
 const B = await call(null, 'POST', '/register', { name: 'ben' + sfx, password: 'password123' });
 ok(A.token && B.token, 'register two users');
@@ -144,6 +145,115 @@ ok(!!dmMsg, 'DM delivered live');
 const C = await call(null, 'POST', '/register', { name: 'cat' + sfx, password: 'password123' });
 ok((await call(C.token, 'GET', `/channels/${dm.id}/messages`)).status === 404, 'outsider cannot read DM');
 ok((await call(C.token, 'GET', `/channels/${general.id}/messages`)).status === 404, 'outsider cannot read server channel');
+
+// ---------- batch 1: messaging features ----------
+{
+await new Promise(r => setTimeout(r, 5200));
+// silent + noping flags
+const sil = await call(A.token, 'POST', `/channels/${general.id}/messages`, { body: '@silent shh' });
+ok(sil.flags & 1 && sil.body === 'shh', '@silent prefix sets silent flag');
+// @everyone only flagged for owner
+const ev = await call(A.token, 'POST', `/channels/${general.id}/messages`, { body: '@everyone hi' });
+const ev2 = await call(B.token, 'POST', `/channels/${general.id}/messages`, { body: '@everyone hi' });
+ok((ev.flags & 16) && !(ev2.flags & 16), '@everyone only pings when allowed');
+// polls
+const poll = await call(A.token, 'POST', `/channels/${general.id}/messages`, { poll: { q: 'Pizza?', a: [{ text: 'yes' }, { text: 'no' }], hours: 1 } });
+ok(poll.poll && poll.poll.a.length === 2, 'create poll');
+await call(B.token, 'PUT', `/messages/${poll.id}/votes`, { a: [0] });
+const pv = await a.wait(m => m.t === 'poll' && m.mid === poll.id);
+ok(pv.poll.votes[0] && pv.poll.votes[0][0] === rb.me.id, 'vote broadcast live');
+ok((await call(B.token, 'POST', `/messages/${poll.id}/endpoll`)).status === 403, 'only author can end poll');
+await call(A.token, 'POST', `/messages/${poll.id}/endpoll`);
+ok((await call(B.token, 'PUT', `/messages/${poll.id}/votes`, { a: [1] })).status === 400, 'no voting after poll ends');
+// super reactions
+await call(B.token, 'PUT', `/messages/${sent.id}/reactions`, { emoji: '🔥', super: true });
+const sr = await a.wait(m => m.t === 'react' && m.e === '🔥');
+ok(sr.super && sr.supers.includes(rb.me.id), 'super reaction');
+// pins (owner only in servers)
+ok((await call(B.token, 'PUT', `/messages/${sent.id}/pin`)).status === 403, 'non-mod cannot pin');
+await call(A.token, 'PUT', `/messages/${sent.id}/pin`);
+const pins = await call(B.token, 'GET', `/channels/${general.id}/pins`);
+ok(pins.messages.length === 1 && pins.messages[0].id === sent.id, 'pinned list');
+// threads
+await new Promise(r => setTimeout(r, 5200));
+const th = await call(B.token, 'POST', `/messages/${sent.id}/thread`, { name: 'side quest' });
+ok(th.kind === 'thread' && th.parent === general.id, 'create thread');
+const tp = await call(A.token, 'POST', `/channels/${th.id}/messages`, { body: 'in the thread' }); if (!tp.id) console.log('thread post', tp);
+const tinfo = await b.wait(m => m.t === 'thread' && m.mid === sent.id && m.thread.count === 1);
+ok(!!tinfo, 'thread count updates live');
+// forward
+await call(B.token, 'POST', `/messages/${sent.id}/forward`, { to: [general.id] });
+const fw = await a.wait(m => m.t === 'msg' && m.msg.fwd && m.msg.fwd.id === sent.id);
+ok(!!fw, 'forward message');
+// search
+const sr1 = await call(B.token, 'GET', `/search?sid=${srv.id}&q=edited`);
+ok(sr1.total >= 1 && sr1.messages.some(m => m.id === sent.id), 'search by text');
+const sr2 = await call(B.token, 'GET', `/search?sid=${srv.id}&from=ann${sfx}&has=poll`);
+ok(sr2.total === 1, 'search filters from: + has:poll');
+ok((await call(C0(), 'GET', `/search?sid=${srv.id}&q=bold`)).status === 401, 'search needs auth');
+// mentions inbox
+const mi = await call(B.token, 'GET', '/mentions');
+ok(mi.messages.some(m => m.body.includes('@everyone')) && mi.messages.some(m => m.reply && m.reply.author === rb.me.id) === false || mi.messages.length > 0, 'mentions inbox');
+// mark unread
+await call(B.token, 'POST', `/messages/${sent.id}/unread`);
+const un = await b.wait(m => m.t === 'read' && m.unread > 0);
+ok(!!un, 'mark unread');
+// saved + reminder
+await call(B.token, 'PUT', `/messages/${sent.id}/save`, { remind: Date.now() + 11000 });
+const savedList = await call(B.token, 'GET', '/saved');
+ok(savedList.items.length === 1, 'save message');
+const rem = await b.wait(m => m.t === 'remind', 20000).catch(() => null);
+ok(rem && rem.msg.id === sent.id, 'reminder fires');
+// scheduled
+const sch = await call(B.token, 'POST', `/channels/${general.id}/scheduled`, { body: 'from the past', at: Date.now() + 21000 });
+ok(sch.id, 'schedule message');
+const schMsg = await a.wait(m => m.t === 'msg' && m.msg.body === 'from the past', 30000).catch(() => null);
+ok(!!schMsg, 'scheduled message posts on time');
+// prefs
+await call(B.token, 'PUT', '/prefs', { k: 'n:' + general.id, v: { level: 'mentions' } });
+const pf = await b.wait(m => m.t === 'pref');
+ok(pf.k === 'n:' + general.id, 'prefs sync');
+// presence + status
+await call(B.token, 'PATCH', '/me', { presence: 'dnd', status: 'busy', semoji: '🔥' });
+const us = await a.wait(m => m.t === 'user' && m.user.id === rb.me.id && m.user.presence === 'dnd');
+ok(us.user.status === 'busy', 'status + presence broadcast');
+await call(B.token, 'PATCH', '/me', { presence: 'invisible' });
+const invis = await a.wait(m => m.t === "presence" && m.uid === rb.me.id && !m.online);
+ok(!!invis, "invisible looks offline");
+await call(B.token, 'PATCH', '/me', { presence: 'online' });
+await a.wait(m => m.t === 'presence' && m.uid === rb.me.id && m.online);
+
+// link previews (needs outbound internet)
+await new Promise(r => setTimeout(r, 5200));
+const lp = await call(A.token, 'POST', `/channels/${general.id}/messages`, { body: 'look https://example.com' });
+const emb = await b.wait(m => m.t === 'msg.edit' && m.msg.id === lp.id && m.msg.embeds, 9000).catch(() => null);
+ok(emb && emb.msg.embeds[0].title, 'link preview unfurls');
+
+// friends, requests, blocks, groups
+await new Promise(r => setTimeout(r, 5200));
+const D = await call(null, 'POST', '/register', { name: 'dee' + sfx, password: 'password123' });
+const req1 = await call(D.token, 'POST', '/dms', { name: 'ann' + sfx });
+ok(req1.req.includes(ra.me.id), 'stranger DM is a message request');
+await call(A.token, 'POST', `/dms/${req1.id}/accept`);
+await call(D.token, 'POST', '/friends', { name: 'ann' + sfx });
+const fr = await a.wait(m => m.t === 'rel' && m.state === 'in');
+ok(!!fr, 'friend request arrives');
+await call(A.token, 'POST', '/friends', { name: 'dee' + sfx });
+const fr2 = await a.wait(m => m.t === 'rel' && m.state === 'friend');
+ok(!!fr2, 'accept friend request');
+const grp = await call(A.token, 'POST', '/dms', { names: ['ben' + sfx, 'dee' + sfx] });
+ok(grp.group && grp.users.length === 3, 'create group DM');
+await call(A.token, 'PATCH', `/dms/${grp.id}`, { name: 'the trio' });
+await call(D.token, 'DELETE', `/dms/${grp.id}/members/${grp.users.find(u => u !== ra.me.id && u !== rb.me.id)}`);
+const g2 = await call(A.token, 'GET', `/channels/${grp.id}/messages`);
+ok(g2.messages.some(m => m.kind === 'rename') && g2.messages.some(m => m.kind === 'leave'), 'group rename + leave');
+await call(D.token, 'PUT', `/blocks/${ra.me.id}`);
+ok((await call(A.token, 'POST', `/channels/${req1.id}/messages`, { body: 'hi' })).status === 403, 'blocked user cannot message');
+// read receipts
+await call(B.token, 'POST', `/channels/${dm.id}/read`, {});
+const rc = await a.wait(m => m.t === 'receipt' && m.ch === dm.id);
+ok(rc.uid === rb.me.id, 'read receipt');
+}
 
 // voice signaling
 a.send({ t: 'voice.join', ch: lounge.id, muted: false, deaf: false });

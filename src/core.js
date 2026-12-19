@@ -8,46 +8,9 @@ const MAX_VOICE = 10;
 const NAME_RE = /^[a-z0-9_.]{2,24}$/;
 const COLORS = ['#c2410c', '#0f766e', '#4d7c0f', '#1d4ed8', '#9333ea', '#be123c', '#a16207', '#0e7490', '#7c2d12', '#15803d', '#6d28d9', '#b45309'];
 
-let lastT = 0, seq = 0;
-export function newId() {
-  const t = Date.now();
-  if (t === lastT) seq++; else { lastT = t; seq = 0; }
-  return (t * 1024 + (seq % 1024)).toString(36).padStart(11, '0');
-}
-function code(n = 8) {
-  const a = 'abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-  const r = crypto.getRandomValues(new Uint8Array(n));
-  return [...r].map(x => a[x % a.length]).join('');
-}
-function token() {
-  const r = crypto.getRandomValues(new Uint8Array(32));
-  return [...r].map(x => x.toString(16).padStart(2, '0')).join('');
-}
-function hex(buf) { return [...new Uint8Array(buf)].map(x => x.toString(16).padStart(2, '0')).join(''); }
-async function hashPw(pw, salt) {
-  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(pw), 'PBKDF2', false, ['deriveBits']);
-  const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: new TextEncoder().encode(salt), iterations: 100000 }, key, 256);
-  return hex(bits);
-}
-function safeEq(a, b) {
-  if (a.length !== b.length) return false;
-  let d = 0;
-  for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  return d === 0;
-}
-
-class HttpError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
-const bad = (m) => { throw new HttpError(400, m); };
-const forbid = (m = 'Not allowed') => { throw new HttpError(403, m); };
-const missing = (m = 'Not found') => { throw new HttpError(404, m); };
-const json = (data, status = 200, headers = {}) => new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json', ...headers } });
-const str = (v, max, field) => {
-  if (typeof v !== 'string') bad(`${field} is required`);
-  v = v.trim();
-  if (!v) bad(`${field} is required`);
-  if (v.length > max) bad(`${field} is too long (max ${max})`);
-  return v;
-};
+import { newId, code, token, hex, hashPw, safeEq, HttpError, bad, forbid, missing, json, str, idAt, timeOf } from './util.js';
+import { features } from './features.js';
+export { newId };
 
 export class Core {
   constructor(ctx, env) {
@@ -83,17 +46,40 @@ export class Core {
         w INTEGER, h INTEGER, chunks INTEGER NOT NULL, created INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS chunks (fid TEXT NOT NULL, idx INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY (fid, idx));
     `);
-    try { this.sql.exec('ALTER TABLE users ADD COLUMN guest INTEGER NOT NULL DEFAULT 0'); } catch {}
+    const addCol = (t, c) => { try { this.sql.exec(`ALTER TABLE ${t} ADD COLUMN ${c}`); } catch {} };
+    addCol('users', 'guest INTEGER NOT NULL DEFAULT 0');
+    addCol('users', "presence TEXT NOT NULL DEFAULT 'online'");
+    addCol('users', 'semoji TEXT');
+    addCol('users', 'suntil INTEGER');
+    addCol('messages', 'flags INTEGER NOT NULL DEFAULT 0');
+    addCol('messages', 'embeds TEXT');
+    addCol('messages', 'poll TEXT');
+    addCol('messages', 'fwd TEXT');
+    addCol('messages', 'thread TEXT');
+    addCol('messages', 'pinned INTEGER');
+    addCol('channels', 'parent TEXT');
+    addCol('channels', 'pmid TEXT');
+    addCol('channels', 'owner TEXT');
+    addCol('channels', 'icon TEXT');
+    addCol('dm_members', 'accepted INTEGER NOT NULL DEFAULT 1');
+    addCol('files', 'meta TEXT');
+    addCol('reactions', 'super INTEGER NOT NULL DEFAULT 0');
+    this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS votes (mid TEXT NOT NULL, aid INTEGER NOT NULL, uid TEXT NOT NULL, PRIMARY KEY (mid, aid, uid));
+      CREATE TABLE IF NOT EXISTS saved (uid TEXT NOT NULL, mid TEXT NOT NULL, at INTEGER NOT NULL, remind INTEGER, fired INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (uid, mid));
+      CREATE TABLE IF NOT EXISTS scheduled (id TEXT PRIMARY KEY, uid TEXT NOT NULL, ch TEXT NOT NULL, body TEXT NOT NULL, at INTEGER NOT NULL, opts TEXT);
+      CREATE TABLE IF NOT EXISTS relations (a TEXT NOT NULL, b TEXT NOT NULL, state TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (a, b));
+      CREATE TABLE IF NOT EXISTS prefs (uid TEXT NOT NULL, k TEXT NOT NULL, v TEXT NOT NULL, PRIMARY KEY (uid, k));
+      CREATE TABLE IF NOT EXISTS previews (url TEXT PRIMARY KEY, data TEXT, at INTEGER NOT NULL);
+      CREATE INDEX IF NOT EXISTS messages_author ON messages(author);
+      CREATE INDEX IF NOT EXISTS channels_parent ON channels(parent);
+    `);
   }
 
   // ---------- helpers ----------
   one(q, ...a) { return this.sql.exec(q, ...a).toArray()[0] || null; }
   all(q, ...a) { return this.sql.exec(q, ...a).toArray(); }
 
-  userPublic(u) {
-    if (!u) return null;
-    return { id: u.id, name: u.name, display: u.display, avatar: u.avatar, color: u.color, status: u.status, bio: u.bio, guest: !!u.guest };
-  }
   getUser(id) { return this.userPublic(this.one('SELECT * FROM users WHERE id=?', id)); }
 
   auth(req) {
@@ -117,10 +103,6 @@ export class Core {
     return this.all('SELECT uid FROM dm_members WHERE ch=?', ch.id).map(r => r.uid);
   }
   serverAudience(sid) { return this.all('SELECT uid FROM members WHERE sid=?', sid).map(r => r.uid); }
-  contacts(uid) {
-    return this.all(`SELECT DISTINCT uid FROM members WHERE sid IN (SELECT sid FROM members WHERE uid=?)
-      UNION SELECT DISTINCT uid FROM dm_members WHERE ch IN (SELECT ch FROM dm_members WHERE uid=?)`, uid, uid).map(r => r.uid);
-  }
   server(sid) { return this.one('SELECT * FROM servers WHERE id=?', sid); }
   requireOwner(sid, uid) {
     const s = this.server(sid);
@@ -152,17 +134,11 @@ export class Core {
   }
 
   serverPayload(s, uid) {
-    const channels = this.all('SELECT id, sid, kind, name, topic, pos, last FROM channels WHERE sid=? ORDER BY pos, id', s.id);
+    const channels = this.all('SELECT * FROM channels WHERE sid=? ORDER BY pos, id', s.id).map(c => this.chanOut(c));
     const members = this.all('SELECT uid FROM members WHERE sid=? ORDER BY joined', s.id).map(r => r.uid);
     const emojis = this.all('SELECT id, sid, name, animated, creator FROM emojis WHERE sid=? ORDER BY name', s.id);
     return { id: s.id, name: s.name, icon: s.icon, owner: s.owner, channels, members, emojis };
   }
-  dmPayload(chId) {
-    const ch = this.channel(chId);
-    const users = this.all('SELECT uid FROM dm_members WHERE ch=?', chId).map(r => r.uid);
-    return { id: ch.id, kind: 'dm', users, last: ch.last };
-  }
-
   voiceStates() {
     const out = [];
     for (const ws of this.ctx.getWebSockets()) {
@@ -170,28 +146,6 @@ export class Core {
       if (a && a.voice) out.push({ cid: a.cid, uid: a.uid, ...a.voice });
     }
     return out;
-  }
-
-  ready(user, cid) {
-    const uid = user.id;
-    const servers = this.all('SELECT s.* FROM servers s JOIN members m ON m.sid=s.id WHERE m.uid=? ORDER BY m.joined', uid).map(s => this.serverPayload(s, uid));
-    const dms = this.all('SELECT ch FROM dm_members WHERE uid=?', uid).map(r => this.dmPayload(r.ch));
-    const uids = new Set([uid, ...this.contacts(uid)]);
-    const users = {};
-    for (const id of uids) users[id] = this.getUser(id);
-    const reads = {};
-    for (const r of this.all('SELECT ch, last FROM reads WHERE uid=?', uid)) reads[r.ch] = r.last;
-    const visible = new Set([...servers.flatMap(s => s.channels.map(c => c.id)), ...dms.map(d => d.id)]);
-    const voice = this.voiceStates().filter(v => visible.has(v.ch));
-    const online = [...uids].filter(id => this.online(id));
-    // DM unread counts
-    const dmUnread = {};
-    for (const d of dms) {
-      const r = reads[d.id] || '';
-      const c = this.one('SELECT COUNT(*) AS n FROM messages WHERE ch=? AND id>? AND author<>?', d.id, r, uid);
-      if (c && c.n) dmUnread[d.id] = c.n;
-    }
-    return { t: 'ready', cid, me: { ...this.userPublic(user) }, users, servers, dms, reads, voice, online, dmUnread };
   }
 
   // ---------- HTTP ----------
@@ -266,6 +220,8 @@ export class Core {
         return json(this.userPublic(u));
       }
     }
+    const fr = await this.routeFeature(route, me, p, req, url);
+    if (fr) return fr;
     missing('Unknown endpoint');
   }
 
@@ -283,7 +239,7 @@ export class Core {
     const color = COLORS[Math.floor(Math.random() * COLORS.length)];
     this.sql.exec('INSERT INTO users (id,name,display,pass,salt,color,created) VALUES (?,?,?,?,?,?,?)', id, name, display, pass, salt, color, Date.now());
     const t = token();
-    this.sql.exec('INSERT INTO sessions VALUES (?,?,?)', t, id, Date.now());
+    this.sql.exec('INSERT INTO sessions (token,uid,created) VALUES (?,?,?)', t, id, Date.now());
     return json({ token: t });
   }
 
@@ -299,7 +255,7 @@ export class Core {
     const color = COLORS[Math.floor(Math.random() * COLORS.length)];
     this.sql.exec('INSERT INTO users (id,name,display,pass,salt,color,created,guest) VALUES (?,?,?,?,?,?,?,1)', id, name, `Guest ${n}`, pass, salt, color, Date.now());
     const t = token();
-    this.sql.exec('INSERT INTO sessions VALUES (?,?,?)', t, id, Date.now());
+    this.sql.exec('INSERT INTO sessions (token,uid,created) VALUES (?,?,?)', t, id, Date.now());
     this.seedDemo(id);
     return json({ token: t });
   }
@@ -318,8 +274,8 @@ export class Core {
     const jun = this.demoUser('jun', 'Jun', '#1d4ed8', 'in the lab');
     const now = Date.now();
     const sid = newId();
-    this.sql.exec('INSERT INTO servers VALUES (?,?,?,?,?)', sid, 'Night Shift', null, uid, now);
-    for (const m of [uid, mila, theo, jun]) this.sql.exec('INSERT INTO members VALUES (?,?,?)', sid, m, now);
+    this.sql.exec('INSERT INTO servers (id,name,icon,owner,created) VALUES (?,?,?,?,?)', sid, 'Night Shift', null, uid, now);
+    for (const m of [uid, mila, theo, jun]) this.sql.exec('INSERT INTO members (sid,uid,joined) VALUES (?,?,?)', sid, m, now);
     const general = newId(), clips = newId();
     this.sql.exec('INSERT INTO channels (id,sid,kind,name,topic,pos) VALUES (?,?,?,?,?,?)', general, sid, 'text', 'general', '', 0);
     this.sql.exec('INSERT INTO channels (id,sid,kind,name,pos) VALUES (?,?,?,?,?)', clips, sid, 'text', 'clips', 1);
@@ -331,7 +287,7 @@ export class Core {
       this.sql.exec('UPDATE channels SET last=? WHERE id=?', id, ch);
       return id;
     };
-    const react = (mid, e, ...who) => { for (const w of who) this.sql.exec('INSERT INTO reactions VALUES (?,?,?)', mid, e, w); };
+    const react = (mid, e, ...who) => { for (const w of who) this.sql.exec('INSERT INTO reactions (mid,emoji,uid,super) VALUES (?,?,?,0)', mid, e, w); };
     say(general, mila, 'who is awake');
     say(general, theo, 'unfortunately');
     const a = say(general, jun, 'chem final is in **9 hours** and i just found out it covers ch 12');
@@ -347,8 +303,8 @@ export class Core {
     // a DM
     const dm = newId();
     this.sql.exec("INSERT INTO channels (id,sid,kind) VALUES (?,NULL,'dm')", dm);
-    this.sql.exec('INSERT INTO dm_members VALUES (?,?)', dm, uid);
-    this.sql.exec('INSERT INTO dm_members VALUES (?,?)', dm, mila);
+    this.sql.exec('INSERT INTO dm_members (ch,uid) VALUES (?,?)', dm, uid);
+    this.sql.exec('INSERT INTO dm_members (ch,uid) VALUES (?,?)', dm, mila);
     say(dm, mila, 'hey! welcome to Suspense');
     say(dm, mila, 'try the emoji picker, or hop in the Lounge');
   }
@@ -376,7 +332,7 @@ export class Core {
     const h = await hashPw(pw, u ? u.salt : 'nosaltnosalt');
     if (!u || !safeEq(h, u.pass)) throw new HttpError(401, 'Wrong username or password');
     const t = token();
-    this.sql.exec('INSERT INTO sessions VALUES (?,?,?)', t, u.id, Date.now());
+    this.sql.exec('INSERT INTO sessions (token,uid,created) VALUES (?,?,?)', t, u.id, Date.now());
     return json({ token: t });
   }
 
@@ -386,6 +342,9 @@ export class Core {
     if (b.status !== undefined) u.status = typeof b.status === 'string' ? b.status.trim().slice(0, 80) : '';
     if (b.bio !== undefined) u.bio = typeof b.bio === 'string' ? b.bio.trim().slice(0, 300) : '';
     if (b.color !== undefined) { if (!/^#[0-9a-f]{6}$/i.test(b.color)) bad('Bad color'); u.color = b.color; }
+    if (b.presence !== undefined) { if (!['online', 'idle', 'dnd', 'invisible'].includes(b.presence)) bad('Bad status'); u.presence = b.presence; }
+    if (b.semoji !== undefined) u.semoji = b.semoji ? String(b.semoji).slice(0, 64) : null;
+    if (b.suntil !== undefined) u.suntil = b.suntil ? Math.max(0, +b.suntil) || null : null;
     if (b.avatar !== undefined) {
       if (b.avatar === null) u.avatar = null;
       else { const f = this.one('SELECT * FROM files WHERE id=? AND owner=?', b.avatar, me.id); if (!f || !f.mime.startsWith('image/')) bad('Avatar must be an image you uploaded'); u.avatar = f.id; }
@@ -396,10 +355,13 @@ export class Core {
       if (String(b.newPassword).length < 8) bad('Password needs at least 8 characters');
       u.salt = code(16); u.pass = await hashPw(String(b.newPassword), u.salt);
     }
-    this.sql.exec('UPDATE users SET display=?, status=?, bio=?, color=?, avatar=?, pass=?, salt=? WHERE id=?', u.display, u.status, u.bio, u.color, u.avatar, u.pass, u.salt, me.id);
+    this.sql.exec('UPDATE users SET display=?, status=?, bio=?, color=?, avatar=?, pass=?, salt=?, presence=?, semoji=?, suntil=? WHERE id=?', u.display, u.status, u.bio, u.color, u.avatar, u.pass, u.salt, u.presence, u.semoji, u.suntil, me.id);
     const pub = this.getUser(me.id);
-    this.send([me.id, ...this.contacts(me.id)], { t: 'user', user: pub });
-    return json(pub);
+    const others = this.contacts(me.id).filter(x => x !== me.id);
+    this.send([me.id], { t: 'user', user: { ...pub, presence: u.presence } });
+    this.send(others, { t: 'user', user: pub });
+    if ((me.presence === 'invisible') !== (u.presence === 'invisible') && this.online(me.id)) this.send(others, { t: 'presence', uid: me.id, online: u.presence !== 'invisible' });
+    return json({ ...pub, presence: u.presence });
   }
 
   // ---------- files ----------
@@ -411,11 +373,13 @@ export class Core {
     if (!buf.length) bad('Empty file');
     if (buf.length > MAX_FILE) bad('Files are capped at 8 MB for now');
     const w = parseInt(req.headers.get('x-w')) || null, h = parseInt(req.headers.get('x-h')) || null;
+    let meta = null;
+    try { const raw = req.headers.get('x-meta'); if (raw && raw.length < 3000) { const m = JSON.parse(decodeURIComponent(raw)); meta = JSON.stringify({ wave: Array.isArray(m.wave) ? m.wave.slice(0, 100).map(v => Math.max(0, Math.min(255, v | 0))) : undefined, dur: +m.dur || undefined }); } } catch {}
     const id = newId();
     const n = Math.ceil(buf.length / CHUNK);
-    for (let i = 0; i < n; i++) this.sql.exec('INSERT INTO chunks VALUES (?,?,?)', id, i, buf.subarray(i * CHUNK, (i + 1) * CHUNK));
-    this.sql.exec('INSERT INTO files VALUES (?,?,?,?,?,?,?,?,?)', id, me.id, mime, name, buf.length, w, h, n, Date.now());
-    return json({ id, mime, name, size: buf.length, w, h });
+    for (let i = 0; i < n; i++) this.sql.exec('INSERT INTO chunks (fid,idx,data) VALUES (?,?,?)', id, i, buf.subarray(i * CHUNK, (i + 1) * CHUNK));
+    this.sql.exec('INSERT INTO files (id,owner,mime,name,size,w,h,chunks,created,meta) VALUES (?,?,?,?,?,?,?,?,?,?)', id, me.id, mime, name, buf.length, w, h, n, Date.now(), meta);
+    return json({ id, mime, name, size: buf.length, w, h, meta: meta ? JSON.parse(meta) : null });
   }
 
   serveFile(id, req) {
@@ -437,9 +401,10 @@ export class Core {
   }
 
   fileMeta(id, uid) {
-    const f = this.one('SELECT id, mime, name, size, w, h, owner FROM files WHERE id=?', id);
+    const f = this.one('SELECT id, mime, name, size, w, h, owner, meta FROM files WHERE id=?', id);
     if (!f || f.owner !== uid) bad('Attachment not found');
-    const { owner, ...rest } = f;
+    const { owner, meta, ...rest } = f;
+    if (meta) Object.assign(rest, JSON.parse(meta));
     return rest;
   }
 
@@ -449,8 +414,8 @@ export class Core {
     const name = str(b.name, 40, 'Server name');
     const icon = b.icon ? this.fileMeta(b.icon, me.id).id : null;
     const sid = newId(), now = Date.now();
-    this.sql.exec('INSERT INTO servers VALUES (?,?,?,?,?)', sid, name, icon, me.id, now);
-    this.sql.exec('INSERT INTO members VALUES (?,?,?)', sid, me.id, now);
+    this.sql.exec('INSERT INTO servers (id,name,icon,owner,created) VALUES (?,?,?,?,?)', sid, name, icon, me.id, now);
+    this.sql.exec('INSERT INTO members (sid,uid,joined) VALUES (?,?,?)', sid, me.id, now);
     this.sql.exec('INSERT INTO channels (id,sid,kind,name,pos) VALUES (?,?,?,?,?)', newId(), sid, 'text', 'general', 0);
     this.sql.exec('INSERT INTO channels (id,sid,kind,name,pos) VALUES (?,?,?,?,?)', newId(), sid, 'voice', 'Lounge', 100);
     const s = this.serverPayload(this.server(sid), me.id);
@@ -483,7 +448,12 @@ export class Core {
   }
 
   wipeChannel(ch) {
+    for (const t of this.all('SELECT id FROM channels WHERE parent=?', ch)) this.wipeChannel(t.id);
     this.kickVoice(ch);
+    this.sql.exec('DELETE FROM votes WHERE mid IN (SELECT id FROM messages WHERE ch=?)', ch);
+    this.sql.exec('DELETE FROM saved WHERE mid IN (SELECT id FROM messages WHERE ch=?)', ch);
+    this.sql.exec('DELETE FROM scheduled WHERE ch=?', ch);
+    this.sql.exec('DELETE FROM dm_members WHERE ch=?', ch);
     this.sql.exec('DELETE FROM reactions WHERE mid IN (SELECT id FROM messages WHERE ch=?)', ch);
     this.sql.exec('DELETE FROM messages WHERE ch=?', ch);
     this.sql.exec('DELETE FROM reads WHERE ch=?', ch);
@@ -543,7 +513,7 @@ export class Core {
     if (!inv) missing('That invite is invalid or expired');
     const sid = inv.sid;
     if (!this.isMember(sid, me.id)) {
-      this.sql.exec('INSERT INTO members VALUES (?,?,?)', sid, me.id, Date.now());
+      this.sql.exec('INSERT INTO members (sid,uid,joined) VALUES (?,?,?)', sid, me.id, Date.now());
       this.sql.exec('UPDATE invites SET uses=uses+1 WHERE code=?', c);
       const aud = this.serverAudience(sid);
       const users = {};
@@ -569,7 +539,7 @@ export class Core {
     const pos = (max && max.p !== null) ? max.p + 1 : (kind === 'voice' ? 100 : 0);
     const id = newId();
     this.sql.exec('INSERT INTO channels (id,sid,kind,name,pos) VALUES (?,?,?,?,?)', id, sid, kind, name, pos);
-    const ch = this.channel(id);
+    const ch = this.chanOut(this.channel(id));
     this.send(this.serverAudience(sid), { t: 'channel', channel: ch });
     return json(ch);
   }
@@ -577,12 +547,12 @@ export class Core {
   updateChannel(me, id, b) {
     const ch = this.channel(id);
     if (!ch || !ch.sid) missing('Channel not found');
-    this.requireOwner(ch.sid, me.id);
+    if (!(ch.kind === 'thread' && ch.owner === me.id)) this.requireOwner(ch.sid, me.id);
     let name = b.name !== undefined ? str(b.name, 40, 'Channel name') : ch.name;
     if (ch.kind === 'text') name = name.toLowerCase().replace(/\s+/g, '-').replace(/[^a-z0-9\-_]/g, '') || ch.name;
     const topic = b.topic !== undefined ? String(b.topic).trim().slice(0, 200) : ch.topic;
     this.sql.exec('UPDATE channels SET name=?, topic=? WHERE id=?', name, topic, id);
-    const out = this.channel(id);
+    const out = this.chanOut(this.channel(id));
     this.send(this.serverAudience(ch.sid), { t: 'channel', channel: out });
     return json(out);
   }
@@ -590,11 +560,14 @@ export class Core {
   deleteChannel(me, id) {
     const ch = this.channel(id);
     if (!ch || !ch.sid) missing('Channel not found');
-    this.requireOwner(ch.sid, me.id);
+    if (!(ch.kind === 'thread' && ch.owner === me.id)) this.requireOwner(ch.sid, me.id);
     if (ch.kind === 'text' && this.one("SELECT COUNT(*) AS n FROM channels WHERE sid=? AND kind='text'", ch.sid).n <= 1) bad('A server needs at least one text channel');
     const aud = this.serverAudience(ch.sid);
+    const gone = [id, ...this.all('SELECT id FROM channels WHERE parent=?', id).map(r => r.id)];
+    if (ch.pmid) this.sql.exec('UPDATE messages SET thread=NULL WHERE id=?', ch.pmid);
     this.wipeChannel(id);
-    this.send(aud, { t: 'channel.gone', id, sid: ch.sid });
+    for (const g of gone) this.send(aud, { t: 'channel.gone', id: g, sid: ch.sid });
+    if (ch.pmid) { const pm = this.one('SELECT * FROM messages WHERE id=?', ch.pmid); if (pm) this.send(aud, { t: 'msg.edit', msg: this.msgOut(pm) }); }
     return json({ ok: true });
   }
 
@@ -610,7 +583,7 @@ export class Core {
     if (!/^image\/(png|gif|webp|jpeg)$/.test(f.mime)) bad('Emoji must be a PNG, GIF, WEBP or JPEG');
     if (f.size > 512 * 1024) bad('Emoji images are capped at 512 KB');
     const id = newId();
-    this.sql.exec('INSERT INTO emojis VALUES (?,?,?,?,?,?)', id, sid, name, f.id, f.mime === 'image/gif' ? 1 : 0, me.id);
+    this.sql.exec('INSERT INTO emojis (id,sid,name,file,animated,creator) VALUES (?,?,?,?,?,?)', id, sid, name, f.id, f.mime === 'image/gif' ? 1 : 0, me.id);
     const e = this.one('SELECT id, sid, name, animated, creator FROM emojis WHERE id=?', id);
     this.send(this.serverAudience(sid), { t: 'emoji', emoji: e });
     return json(e);
@@ -627,147 +600,7 @@ export class Core {
   }
 
   // ---------- DMs ----------
-  openDm(me, b) {
-    const name = String(b.name || '').trim().toLowerCase().replace(/^@/, '');
-    const other = this.one('SELECT * FROM users WHERE name=? OR id=?', name, String(b.uid || ''));
-    if (!other) missing('No one goes by that username');
-    if (other.id === me.id) bad('That\'s you');
-    const existing = this.one(`SELECT a.ch FROM dm_members a JOIN dm_members b ON a.ch=b.ch WHERE a.uid=? AND b.uid=?
-      AND (SELECT COUNT(*) FROM dm_members c WHERE c.ch=a.ch)=2`, me.id, other.id);
-    if (existing) return json({ ...this.dmPayload(existing.ch), user: this.userPublic(other) });
-    const id = newId();
-    this.sql.exec("INSERT INTO channels (id,sid,kind) VALUES (?,NULL,'dm')", id);
-    this.sql.exec('INSERT INTO dm_members VALUES (?,?)', id, me.id);
-    this.sql.exec('INSERT INTO dm_members VALUES (?,?)', id, other.id);
-    const d = this.dmPayload(id);
-    this.send([me.id, other.id], { t: 'dm', dm: d, users: { [me.id]: this.getUser(me.id), [other.id]: this.userPublic(other) }, online: [me.id, other.id].filter(u => this.online(u)) });
-    return json({ ...d, user: this.userPublic(other) });
-  }
-
   // ---------- messages ----------
-  msgOut(m) {
-    const reacts = {};
-    for (const r of this.all('SELECT emoji, uid FROM reactions WHERE mid=?', m.id)) (reacts[r.emoji] ||= []).push(r.uid);
-    let reply = null;
-    if (m.reply) {
-      const r = this.one('SELECT id, author, body, att FROM messages WHERE id=?', m.reply);
-      reply = r ? { id: r.id, author: r.author, body: r.body.slice(0, 200), att: !!(r.att && r.att !== '[]') } : { id: m.reply, gone: true };
-    }
-    return { id: m.id, ch: m.ch, author: m.author, body: m.body, kind: m.kind, edited: m.edited, att: m.att ? JSON.parse(m.att) : [], reply, reactions: Object.entries(reacts).map(([e, users]) => ({ e, users })) };
-  }
-
-  history(me, chId, url) {
-    const ch = this.channel(chId);
-    if (!this.canSee(ch, me.id)) missing('Channel not found');
-    if (ch.kind === 'voice') return json({ messages: [], users: {} });
-    const before = url.searchParams.get('before') || 'zzzzzzzzzzzz';
-    const limit = Math.min(100, parseInt(url.searchParams.get('limit')) || 50);
-    const rows = this.all('SELECT * FROM messages WHERE ch=? AND id<? ORDER BY id DESC LIMIT ?', chId, before, limit).reverse();
-    const messages = rows.map(m => this.msgOut(m));
-    const users = {};
-    for (const m of messages) {
-      for (const id of [m.author, m.reply && m.reply.author]) if (id && !users[id]) users[id] = this.getUser(id);
-    }
-    return json({ messages, users, more: rows.length === limit });
-  }
-
-  systemMessage(chId, uid, kind) {
-    const id = newId();
-    this.sql.exec('INSERT INTO messages (id,ch,author,body,kind) VALUES (?,?,?,?,?)', id, chId, uid, '', kind);
-    this.sql.exec('UPDATE channels SET last=? WHERE id=?', id, chId);
-    const ch = this.channel(chId);
-    this.send(this.audience(ch), { t: 'msg', msg: this.msgOut(this.one('SELECT * FROM messages WHERE id=?', id)) });
-  }
-
-  postMessage(me, chId, b) {
-    const ch = this.channel(chId);
-    if (!this.canSee(ch, me.id) || ch.kind === 'voice') missing('Channel not found');
-    this.throttle(me.id, 'msg', 8, 5000);
-    const body = typeof b.body === 'string' ? b.body.replace(/\s+$/, '').replace(/^\n+/, '') : '';
-    if (body.length > 4000) bad('Messages are capped at 4000 characters');
-    const att = [];
-    for (const fid of (Array.isArray(b.files) ? b.files.slice(0, 10) : [])) att.push({ type: 'file', ...this.fileMeta(fid, me.id) });
-    if (b.gif && typeof b.gif === 'object') {
-      const g = b.gif;
-      const ok = (u) => typeof u === 'string' && /^https:\/\/[a-z0-9.-]+\.(klipy\.com|giphy\.com|klipy\.co)\//i.test(u);
-      if (!ok(g.url) || (g.mp4 && !ok(g.mp4))) bad('That GIF link isn\'t from a supported source');
-      att.push({ type: 'gif', url: g.url, mp4: g.mp4 || null, w: +g.w || 0, h: +g.h || 0, title: String(g.title || '').slice(0, 100), src: String(g.src || '') });
-    }
-    if (!body && !att.length) bad('Message is empty');
-    let reply = null;
-    if (b.reply) {
-      const r = this.one('SELECT id FROM messages WHERE id=? AND ch=?', String(b.reply), chId);
-      if (r) reply = r.id;
-    }
-    const id = newId();
-    this.sql.exec('INSERT INTO messages (id,ch,author,body,reply,att) VALUES (?,?,?,?,?,?)', id, chId, me.id, body, reply, att.length ? JSON.stringify(att) : null);
-    this.sql.exec('UPDATE channels SET last=? WHERE id=?', id, chId);
-    this.sql.exec('INSERT INTO reads VALUES (?,?,?) ON CONFLICT(uid,ch) DO UPDATE SET last=excluded.last', me.id, chId, id);
-    const out = this.msgOut(this.one('SELECT * FROM messages WHERE id=?', id));
-    this.send(this.audience(ch), { t: 'msg', msg: out, nonce: b.nonce || null });
-    return json(out);
-  }
-
-  editMessage(me, id, b) {
-    const m = this.one('SELECT * FROM messages WHERE id=?', id);
-    if (!m || m.author !== me.id || m.kind !== 'msg') missing('Message not found');
-    const body = typeof b.body === 'string' ? b.body.trim() : '';
-    if (!body && !m.att) bad('Message is empty');
-    if (body.length > 4000) bad('Messages are capped at 4000 characters');
-    this.sql.exec('UPDATE messages SET body=?, edited=? WHERE id=?', body, Date.now(), id);
-    const out = this.msgOut(this.one('SELECT * FROM messages WHERE id=?', id));
-    this.send(this.audience(this.channel(m.ch)), { t: 'msg.edit', msg: out });
-    return json(out);
-  }
-
-  deleteMessage(me, id) {
-    const m = this.one('SELECT * FROM messages WHERE id=?', id);
-    if (!m) missing('Message not found');
-    const ch = this.channel(m.ch);
-    const owner = ch.sid && this.server(ch.sid).owner === me.id;
-    if (m.author !== me.id && !owner) forbid();
-    this.sql.exec('DELETE FROM reactions WHERE mid=?', id);
-    this.sql.exec('DELETE FROM messages WHERE id=?', id);
-    if (ch.last === id) {
-      const prev = this.one('SELECT id FROM messages WHERE ch=? ORDER BY id DESC LIMIT 1', ch.id);
-      this.sql.exec('UPDATE channels SET last=? WHERE id=?', prev ? prev.id : null, ch.id);
-    }
-    this.send(this.audience(ch), { t: 'msg.gone', id, ch: ch.id });
-    return json({ ok: true });
-  }
-
-  react(me, id, b) {
-    const m = this.one('SELECT * FROM messages WHERE id=?', id);
-    if (!m) missing('Message not found');
-    const ch = this.channel(m.ch);
-    if (!this.canSee(ch, me.id)) missing('Message not found');
-    this.throttle(me.id, 'react', 20, 5000);
-    const e = String(b.emoji || '');
-    if (!e || e.length > 64) bad('Bad emoji');
-    if (e.startsWith('<')) {
-      if (!/^<a?:[A-Za-z0-9_]{2,32}:[0-9a-z]{11}>$/.test(e)) bad('Bad emoji');
-    } else if (!/\p{Extended_Pictographic}|\p{Regional_Indicator}|[\u{1F3FB}-\u{1F3FF}#*0-9]\uFE0F?\u20E3/u.test(e) || e.length > 16) bad('Bad emoji');
-    const has = this.one('SELECT 1 AS x FROM reactions WHERE mid=? AND emoji=? AND uid=?', id, e, me.id);
-    if (has) this.sql.exec('DELETE FROM reactions WHERE mid=? AND emoji=? AND uid=?', id, e, me.id);
-    else {
-      const n = this.one('SELECT COUNT(DISTINCT emoji) AS n FROM reactions WHERE mid=?', id).n;
-      if (n >= 20 && !this.one('SELECT 1 AS x FROM reactions WHERE mid=? AND emoji=?', id, e)) bad('That message has too many reactions');
-      this.sql.exec('INSERT INTO reactions VALUES (?,?,?)', id, e, me.id);
-    }
-    this.send(this.audience(ch), { t: 'react', mid: id, ch: ch.id, e, uid: me.id, on: !has });
-    return json({ ok: true });
-  }
-
-  markRead(me, chId, b) {
-    const ch = this.channel(chId);
-    if (!this.canSee(ch, me.id)) missing('Channel not found');
-    const last = String(b.id || ch.last || '');
-    if (!last) return json({ ok: true });
-    this.sql.exec('INSERT INTO reads VALUES (?,?,?) ON CONFLICT(uid,ch) DO UPDATE SET last=MAX(last, excluded.last)', me.id, chId, last);
-    this.send([me.id], { t: 'read', ch: chId, id: last });
-    return json({ ok: true });
-  }
-
   // ---------- realtime ----------
   openSocket(req) {
     if (req.headers.get('upgrade') !== 'websocket') return new Response('expected websocket', { status: 426 });
@@ -780,7 +613,7 @@ export class Core {
     this.ctx.acceptWebSocket(server, [me.id, 'c:' + cid]);
     server.serializeAttachment({ uid: me.id, cid, voice: null });
     server.send(JSON.stringify(this.ready(me, cid)));
-    if (!wasOnline) this.send(this.contacts(me.id).filter(u => u !== me.id), { t: 'presence', uid: me.id, online: true });
+    if (!wasOnline && me.presence !== 'invisible') this.send(this.contacts(me.id).filter(u => u !== me.id), { t: 'presence', uid: me.id, online: true });
     return new Response(null, { status: 101, webSocket: client });
   }
 
@@ -877,3 +710,5 @@ export class Core {
     if (!still.length) this.send(this.contacts(a.uid).filter(u => u !== a.uid), { t: 'presence', uid: a.uid, online: false });
   }
 }
+
+Object.assign(Core.prototype, features);
