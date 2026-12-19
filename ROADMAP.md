@@ -95,24 +95,26 @@ Every item from the feature list, grouped into batches. `[x]` shipped, `[ ]` to 
 - [x] Built-in: join-to-create voice, leveling, welcome cards, reaction/button roles, tickets, giveaways, starboard, reminders, birthdays, logging, counters, AFK, tags/auto-responders, economy, trivia/games, translate, TTS
 
 ## Batch 7: privacy + encryption
-- [ ] End-to-end encryption (MLS) for DMs, groups and servers
-- [ ] Verified E2E calls
-- [ ] Disappearing messages, view-once media
-- [ ] Safety numbers / device verification, multi-device linking, encrypted backup
-- [ ] Sign in with Google, phone sign-in, email confirmation (needs keys)
+- [x] End-to-end encryption for DMs and group DMs (on automatically once everyone has keys), opt-in per server channel (up to 250 members). Per-message keys wrapped per recipient with P-256 ECDH + HKDF + AES-256-GCM, signed with ECDSA. Not MLS.
+- [x] Verified calls (DTLS fingerprints signed by each person's key)
+- [x] Disappearing messages, view-once media
+- [x] Safety numbers, key-change warnings, device linking, encrypted recovery backup
+- [x] Sign in with Google, phone sign-in, email confirmation (built; switched on once the provider keys are set)
 
 ## Batch 8: from other apps
-- [ ] Stories / status (24h)
-- [ ] Live location, check-in
-- [ ] Translation
-- [ ] Chat themes, message effects
-- [ ] Broadcast channels, communities
-- [ ] Quick replies, auto-replies, labels
-- [ ] Canvases + lists, workflow builder
-- [ ] AI recaps + thread summaries
-- [ ] Desktop + mobile apps
-- [ ] Custom app icons (pick before installing the web app; switchable in the native apps)
-- [ ] Home screen widgets: write a note that shows on a friend's home screen (native iOS/Android)
+- [x] Stories (24h, friends only, sealed when every friend has keys; views + reactions)
+- [x] Live location (DMs, up to 8 h, sealed in encrypted chats), check-ins with missed alerts
+- [x] Translation (batch 6)
+- [x] Chat themes, message effects (confetti, balloons, fireworks, hearts, lasers, slam)
+- [x] Broadcast channels (announcement channels + following, batch 2)
+- [x] Quick replies, away auto-replies, DM labels + filter
+- [x] Canvases with checklists (sealed in encrypted chats)
+- [x] AI catch-up for channels, DMs and threads (not for encrypted chats)
+- [x] Installable web app (PWA) with custom app icons (batch 4)
+- [ ] Communities (groups of servers)
+- [ ] Workflow builder
+- [ ] Native desktop + mobile apps
+- [ ] Home screen widgets: write a note that shows on a friend's home screen (needs the native iOS/Android apps)
 
 ## Won't do
 - [-] Nitro paywall, shop, orbs, quests, boosts (nothing is paywalled; perks are free)

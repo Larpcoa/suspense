@@ -248,6 +248,12 @@ export const COMMANDS = [
   { name: 'me', desc: 'Says it in italics', arg: 'action' },
   { name: 'spoiler', desc: 'Hides the message behind a spoiler', arg: 'message' },
   { name: 'silent', desc: 'Sends without notifying anyone', arg: 'message' },
+  { name: 'confetti', desc: 'Sends with confetti', arg: 'message' },
+  { name: 'balloons', desc: 'Sends with balloons', arg: 'message' },
+  { name: 'fireworks', desc: 'Sends with fireworks', arg: 'message' },
+  { name: 'hearts', desc: 'Sends with floating hearts', arg: 'message' },
+  { name: 'lasers', desc: 'Sends with lasers', arg: 'message' },
+  { name: 'slam', desc: 'Slams the message down', arg: 'message' },
   { name: 'tts', desc: 'Reads the message out loud to everyone here', arg: 'message' },
   { name: 'poll', desc: 'Starts a poll', arg: 'question' },
   { name: 'gif', desc: 'Searches GIFs', arg: 'search' },
@@ -291,6 +297,7 @@ export async function runCommand(text, ctx) {
     case 'me': return { body: arg ? `_${arg}_` : '' };
     case 'spoiler': return { body: arg ? `||${arg}||` : '' };
     case 'silent': return { body: arg, opts: { silent: true } };
+    case 'confetti': case 'balloons': case 'fireworks': case 'hearts': case 'lasers': case 'slam': return { body: arg, opts: { fx: cmd } };
     case 'tts': return { body: arg, opts: { tts: true } };
     case 'poll': pollModal(ctx.chId, arg); return null;
     case 'gif': ctx.openGifs(arg); return null;

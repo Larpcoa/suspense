@@ -202,8 +202,8 @@ await step('a recovery key unlocks a device when the others are gone', async () 
   await A.click('.settings .row-set:has-text("Recovery key") button');
   await A.waitForSelector('.recovery');
   recovery = (await A.textContent('.recovery')).trim();
-  await A.click('.modal label.check input');
-  await A.click('.modal button:has-text("Done")');
+  await A.click('.modal:has(.recovery) label.check input');
+  await A.click('.modal:has(.recovery) button:has-text("Done")');
   await A.waitForSelector('.settings .row-set:has-text("Saved.")');
   await A.keyboard.press('Escape');
   const D = await page('D');

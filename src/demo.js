@@ -488,6 +488,17 @@ export const demo = {
     say(dm, mila, td, 'hey! welcome to Suspense');
     say(dm, mila, td += 20000, 'this is a dm. reply and i\'ll answer, or call me from the top right');
     say(dm, mila, td += 20000, 'right-click any message to see everything you can do with it');
+    // things from other apps: a chat theme, an effect, live location, a check-in
+    this.sql.exec("UPDATE channels SET theme='dusk' WHERE id=?", dm);
+    say(dm, mila, td += 30000, 'dusk', { kind: 'theme' });
+    const fx = say(dm, mila, td += 20000, 'WE GOT A 94 ON THE LAB');
+    this.sql.exec("UPDATE messages SET fx='confetti' WHERE id=?", fx);
+    const loc = say(dm, mila, td += 4 * M, '');
+    this.sql.exec('UPDATE messages SET loc=? WHERE id=?', JSON.stringify({ lat: 37.33548, lng: -121.88514, acc: 14, until: now + 50 * M }), loc);
+    say(dm, mila, td += 20000, 'walking to the library, sharing my location till i get there');
+    const ciId = at(td);
+    const ciMid = say(dm, mila, td += 20000, JSON.stringify({ id: ciId, state: 'done', due: td + 30 * M, note: 'walking home after practice' }), { kind: 'checkin' });
+    this.sql.exec("INSERT INTO checkins (id,uid,ch,mid,due,note,state) VALUES (?,?,?,?,?,?,'done')", ciId, mila, dm, ciMid, td + 30 * M, 'walking home after practice');
 
     // group
     const grp = at(now - 6 * H);
@@ -495,10 +506,30 @@ export const demo = {
     for (const m of [theo, uid, mila, jun]) this.sql.exec('INSERT INTO dm_members (ch,uid,accepted) VALUES (?,?,1)', grp, m);
     let tg = now - 6 * H;
     say(grp, theo, tg, 'night owls', { kind: 'rename' });
+    // disappearing messages in the group chat (only new messages vanish)
+    this.sql.exec('UPDATE channels SET ttl=86400 WHERE id=?', grp);
     say(grp, theo, tg += M, 'made a group for the 4am quiz');
     say(grp, jun, tg += 2 * M, 'why does the group not have a picture');
     react(say(grp, mila, tg += M, 'because theo has no taste'), '💀', [jun], 1);
     say(grp, theo, tg += 30 * M, 'quiz questions are in #general, go vote on the poll');
+    say(grp, mila, tg += 5 * M, '86400', { kind: 'ttl' });
+    say(grp, mila, tg += M, 'turned on disappearing messages so theo stops screenshotting my wrong answers');
+    this.sql.exec("UPDATE channels SET theme='grape' WHERE id=?", grp);
+    this.sql.exec('INSERT INTO canvases (ch,body,rev,by,at) VALUES (?,?,?,?,?)', grp,
+      '# 4am quiz plan\n\nEveryone brings 10 questions from their chapter.\n\n- [x] book room 204\n- [x] theo: ch 9 kinetics\n- [ ] mila: ch 10 equilibrium\n- [ ] jun: ch 11 acids and bases\n- [ ] someone bring snacks (not theo)\n\n**Loser buys breakfast.**', 4, mila, now - 2 * H);
+    say(grp, jun, tg += 3 * M, 'put the plan in the canvas, top right');
+
+    // stories from friends (24 h)
+    const story = (who, ago, kind, body, bg, file) => this.sql.exec('INSERT INTO stories (id,uid,kind,file,body,bg,at,expires) VALUES (?,?,?,?,?,?,?,?)', at(now - ago), who, kind, file || null, body, bg || null, now - ago, now - ago + 24 * H);
+    story(mila, 5 * H, 'text', 'library closes at 11. we are NOT leaving', 'dusk');
+    story(mila, 2 * H, 'text', 'update: they kicked us out', 'ember');
+    story(theo, 3 * H, 'photo', 'proof i slept 4 hours all week', null, sched);
+    story(jun, 70 * M, 'text', 'if anyone has a TI-84 i will pay you in snacks', 'ocean');
+
+    // the guest's own quick replies and labels, so the settings aren't empty
+    const setP = (k, v) => this.sql.exec('INSERT OR REPLACE INTO prefs (uid,k,v) VALUES (?,?,?)', uid, k, JSON.stringify(v));
+    setP('quick', [{ k: 'omw', t: 'on my way, 10 min' }, { k: 'brb', t: 'brb, studying' }]);
+    setP('labels', { defs: [{ id: 'study', name: 'Study', color: '#3b82f6' }, { id: 'close', name: 'Close friends', color: '#ec4899' }], map: { [grp]: ['study'], [dm]: ['close'] } });
 
     // a message request from a stranger
     const req = at(now - 25 * M);
@@ -570,6 +601,10 @@ export const demo = {
     // channels the tools use
     const roles = chan('text', 'roles', 3.5, 'Grab your roles', catInfo);
     const starboard = chan('text', 'starboard', 9.5, 'The best of Night Shift', catStudy);
+    // an end-to-end encrypted channel: only members' devices can read new messages
+    const vault = chan('text', 'vault', 9.7, 'Answer keys go here. Encrypted, so not even the server can peek.', catStudy);
+    this.sql.exec('UPDATE channels SET e2e=1 WHERE id=?', vault);
+    say(vault, theo, now - 20 * H, '1', { kind: 'e2e' });
     const hub = chan('voice', '➕ Join to create', 11, '', catVoice);
     const members = chan('voice', 'Members: 9', -1, '');
     this.sql.exec('UPDATE channels SET ow=? WHERE id=?', JSON.stringify([{ t: 'role', id: sid, allow: 'view', deny: 'connect' }]), members);

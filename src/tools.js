@@ -907,6 +907,7 @@ export function installTools(P) {
       q('SELECT MIN(at) AS t FROM reminders');
       q('SELECT MIN(ends) AS t FROM giveaways WHERE done=0');
       q('SELECT MIN(expires) AS t FROM messages WHERE expires IS NOT NULL');
+      if (this.extraAlarmTimes) for (const t of this.extraAlarmTimes()) if (t != null) ts.push(t);
       // periodic work (birthdays, online counters, feeds) every 10 minutes
       if (this.one("SELECT 1 AS x FROM tools WHERE on_=1 AND k IN ('birthdays','counters','feeds') LIMIT 1")) ts.push(Math.max(this._nextTick || 0, Date.now() + 1000) );
       if (!ts.length) return;

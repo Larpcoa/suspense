@@ -17,6 +17,7 @@ import { installMod, migrateMod } from './mod.js';
 import { installBots, migrateBots } from './bots.js';
 import { installTools, migrateTools } from './tools.js';
 import { installPrivacy, migratePrivacy } from './privacy.js';
+import { installExtras, migrateExtras } from './extras.js';
 import { features } from './features.js';
 export { newId };
 
@@ -68,6 +69,7 @@ export class Core {
     migrateBots(this.sql, addCol);
     migrateTools(this.sql);
     migratePrivacy(this.sql, addCol);
+    migrateExtras(this.sql, addCol);
     addCol('messages', 'flags INTEGER NOT NULL DEFAULT 0');
     addCol('messages', 'embeds TEXT');
     addCol('messages', 'poll TEXT');
@@ -684,3 +686,4 @@ installMod(Core.prototype);
 installBots(Core.prototype);
 installTools(Core.prototype);
 installPrivacy(Core.prototype);
+installExtras(Core.prototype);

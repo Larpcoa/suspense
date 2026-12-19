@@ -20,6 +20,7 @@ import * as MOD from './mod.js';
 import * as AP from './apps.js';
 import * as SEC from './secure.js';
 import * as X from './e2e.js';
+import * as EX from './extras.js';
 
 let sock;
 let els = {};
@@ -119,7 +120,12 @@ export function startApp(socket) {
   on('saved', () => renderHead());
   on('server.gone', (sid) => { if (S.route.sid === sid) { toast('You\'re no longer in that server'); navigate('/', true); } });
   on('channel.gone', (id) => { if (S.route.ch === id) navigate(S.route.sid ? `/s/${S.route.sid}` : '/', true); });
-  on('msg', ({ msg }) => { notify(msg); readAloud(msg); });
+  on('msg', ({ msg }) => {
+    notify(msg); readAloud(msg);
+    if (msg.fx && msg.ch === S.route.ch) requestAnimationFrame(() => EX.playEffect(msg.fx, document.querySelector(`.msg[data-id="${msg.id}"]`)));
+  });
+  for (const t of ['story', 'story.gone', 'story.view']) on('raw:' + t, (m) => EX.onStoryEvent(m));
+  EX.loadStories();
   on('call', () => LK.setAutoStreamer(!!call.screen));
   rememberAccount();
   on('remind', (m) => reminder(m));
@@ -127,7 +133,7 @@ export function startApp(socket) {
   on('raw:e2e.key', (m) => SEC.onSocket(m));
   on('raw:e2e.link', (m) => SEC.onSocket(m));
   X.onChange((w) => { if (w && w.keyChanged) { const d = S.route.ch && S.dms.get(S.route.ch); if (d && d.users.includes(w.keyChanged)) toast(`${displayName(w.keyChanged)}'s safety number changed`); } renderHead(); });
-  SEC.setupBanner(els.main);
+  SEC.setupBanner(document.body);
   on('raw:ring', (m) => showRing(m));
   on('raw:ring.stop', (m) => hideRing(m.ch));
   on('raw:ring.declined', (m) => { if (call.ch === m.ch) toast(`${displayName(m.uid)} declined the call`); });
@@ -545,7 +551,7 @@ function renderSideLists() {
     const dms = sortedDms();
     const reqs = [...S.dms.values()].filter(isRequest).length;
     const pend = Object.values(S.rel).filter(x => x === 'in').length;
-    sig = JSON.stringify(['dm', reqs, pend, dms.map(d => { const o = dmOther(d), u = user(o); return [d.id, dmTitle(d), d.icon, d.users.length, u.avatar, u.status, u.semoji, u.presence, u.plate, u.deco, u.act && u.act.name, displayName(o, null), S.online.has(o), participants(d.id).length > 0, S.dmUnread[d.id] || 0, isMuted(d.id)]; })]);
+    sig = JSON.stringify(['dm', reqs, pend, pref('labels'), EX.activeLabel(), dms.map(d => { const o = dmOther(d), u = user(o); return [d.id, dmTitle(d), d.icon, d.users.length, u.avatar, u.status, u.semoji, u.presence, u.plate, u.deco, u.act && u.act.name, displayName(o, null), S.online.has(o), participants(d.id).length > 0, S.dmUnread[d.id] || 0, isMuted(d.id)]; })]);
   }
   if (sig !== sideSig) {
     const prevSig = sideSig;
@@ -592,8 +598,11 @@ function renderSideLists() {
       const reqs = [...S.dms.values()].filter(isRequest).length;
       g.append(h('button.chan', { dataset: { ch: 'home' }, onclick: () => navigate('/') }, icon('users'), h('span.name', null, 'Friends'), pend ? h('span.count', null, pend) : null));
       if (reqs) g.append(h('button.chan', { dataset: { ch: 'requests' }, onclick: () => navigate('/requests') }, icon('inbox'), h('span.name', null, 'Message requests'), h('span.count', null, reqs)));
-      const dms = sortedDms();
-      if (dms.length) g.append(h('div.side-label', { style: { marginTop: '12px' } }, h('span', null, 'Direct messages')));
+      const dms = sortedDms().filter(d => EX.dmPassesFilter(d.id));
+      g.prepend(EX.storyStrip());
+      if (dms.length || EX.activeLabel()) g.append(h('div.side-label', { style: { marginTop: '12px' } }, h('span', null, 'Direct messages')));
+      const lf = EX.labelFilterBar();
+      if (lf) g.append(lf);
       for (const d of dms) {
         const other = dmOther(d);
         const u = user(other);
@@ -606,6 +615,7 @@ function renderSideLists() {
               : d.group ? h('span.sub', null, `${d.users.length} members`)
               : u.act ? h('span.sub', null, activityLine(u))
               : (u.status || u.semoji) ? h('span.sub', null, statusLine(other)) : null),
+          EX.labelDots(d.id),
           n ? h('span.chan', { style: { width: 'auto', height: 'auto', padding: 0 } }, h('span.count', null, n)) : null,
           h('span.row-x', { title: 'More', onclick: (e) => { e.stopPropagation(); dmMenu(row, d); } }, icon('dots', 'sm')));
         g.append(row);
@@ -632,6 +642,7 @@ function dmMenu(anchor, d) {
     d.group ? { label: 'Edit group', icon: 'edit', run: () => groupSettings(d) } : null,
     d.group ? { label: 'Add people', icon: 'userPlus', run: () => addToGroup(d) } : null,
     !d.group ? { label: 'Profile', icon: 'users', run: () => profileCard(anchor, dmOther(d)) } : null,
+    { label: 'Labels', icon: 'tag', run: () => menu(anchor, EX.labelMenuItems(d), { place: 'right-start' }) },
     devMode() ? { label: 'Copy channel ID', icon: 'hashId', run: () => copyText(d.id) } : null,
     d.group ? '-' : null,
     d.group ? { label: 'Leave group', icon: 'out', danger: true, run: () => confirmModal('Leave group', `You won't get messages from ${dmTitle(d)} anymore.`, 'Leave', () => api('DELETE', `/dms/${d.id}/members/${S.me.id}`)) } : null,
@@ -778,6 +789,7 @@ function renderMain() {
   const focus = pendingFocus;
   pendingFocus = null;
   view = chatView(c.id, { focus });
+  EX.applyTheme(view.el, c);
   view.el.classList.add('view-enter');
   main.append(view.el);
   view.focus();
@@ -814,11 +826,14 @@ function renderHead() {
   if (r.ch === 'guide') { const s = S.servers.get(r.sid); head.append(h('div.title', null, icon('compass'), h('span', null, 'Server guide')), h('div.spacer'), headTools({ sid: s.id, notify: s.id, notifyKind: 'server' })); return; }
   const c = S.channels.get(r.ch);
   if (!c) return;
+  const chatEl = document.querySelector('.main .chat');
+  if (chatEl) EX.applyTheme(chatEl, c);
   if (c.kind === 'dm') {
     const d = S.dms.get(c.id);
     X.warmDm(d);
     const calls = [
       ...SEC.headButtons(c),
+      EX.chatMenuButton(c),
       h('button.icon-btn', { title: 'Start voice call', onclick: () => join(c.id) }, icon('phone')),
       h('button.icon-btn', { title: 'Start video call', onclick: async () => { await join(c.id); if (!call.cam) toggleCam(); } }, icon('video')),
     ];
@@ -845,7 +860,7 @@ function renderHead() {
       headTools({ pins: c.id, notify: c.id, notifyKind: 'thread', members: true, sid: c.sid }, (c.owner === S.me.id || can(c.sid, 'manageThreads', c.id)) ? [h('button.icon-btn', { title: 'Thread settings', onclick: () => M.channelSettings(c) }, icon('gear'))] : []));
     return;
   }
-  const extra = [...(isVoiceKind(c.kind) ? [] : SEC.headButtons(c))];
+  const extra = [...(isVoiceKind(c.kind) ? [] : SEC.headButtons(c)), ...(isVoiceKind(c.kind) || c.kind === 'forum' || c.kind === 'media' ? [] : [EX.chatMenuButton(c)])];
   if (c.kind === 'news') extra.push(h('button.btn.small.follow-btn', { onclick: () => SV.followModal(c) }, icon('megaphone', 'sm'), 'Follow'));
   if (c.slow) extra.push(h('span.slow-chip', { title: `Slowmode: one message every ${c.slow}s` }, icon('clock', 'sm'), c.slow >= 60 ? Math.round(c.slow / 60) + 'm' : c.slow + 's'));
   head.append(h('div.title', null, icon(SV.KIND_ICON[c.kind] || 'hash'), h('span', null, c.name), c.nsfw ? h('span.nsfw-tag', null, '18+') : null),

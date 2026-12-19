@@ -105,7 +105,7 @@ export function setupBanner(host) {
     bannerEl = h('div.e2e-banner', null, icon('lock', 'sm'),
       h('span.grow', null, X.E.status === 'stale' ? 'Your encryption keys changed on another device. Link this one to keep reading encrypted chats.' : 'Encrypted chats are locked on this device.'),
       h('button.btn.small.primary', { onclick: () => setupModal() }, 'Unlock'));
-    host.prepend(bannerEl);
+    host.append(bannerEl);
   };
   draw();
   X.onChange((w) => { if (w === 'status') draw(); });

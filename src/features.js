@@ -505,7 +505,8 @@ export const features = {
     }
     const sealed = this.sealFor && !opts.system && (!opts.internal || b.e2e) ? this.sealFor(me, ch, b) : { e2e: null, ment: null, expires: ch.ttl ? Date.now() + ch.ttl * 1000 : null };
     if (sealed.e2e) { body = ''; }
-    if (!body && !att.length && !poll && !opts.fwd && !sealed.e2e) bad('Message is empty');
+    const ext = this.extFor && !opts.system ? this.extFor(me, ch, b) : { fx: null, loc: null };
+    if (!body && !att.length && !poll && !opts.fwd && !sealed.e2e && !ext.loc) bad('Message is empty');
     if (b.silent) flags |= F_SILENT;
     if (b.noping) flags |= F_NOPING;
     if (b.noembed) flags |= F_NOEMBED;
@@ -519,8 +520,8 @@ export const features = {
       if (r) reply = r.id;
     }
     const id = newId();
-    this.sql.exec('INSERT INTO messages (id,ch,author,body,reply,att,flags,poll,fwd,e2e,ment,expires) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
-      id, chId, me.id, body, reply, att.length ? JSON.stringify(att) : null, flags, poll ? JSON.stringify(poll) : null, opts.fwd ? JSON.stringify(opts.fwd) : null, sealed.e2e, sealed.ment, sealed.expires);
+    this.sql.exec('INSERT INTO messages (id,ch,author,body,reply,att,flags,poll,fwd,e2e,ment,expires,fx,loc) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+      id, chId, me.id, body, reply, att.length ? JSON.stringify(att) : null, flags, poll ? JSON.stringify(poll) : null, opts.fwd ? JSON.stringify(opts.fwd) : null, sealed.e2e, sealed.ment, sealed.expires, ext.fx, ext.loc);
     if (sealed.expires && this.armAlarm) this.armAlarm();
     this.sql.exec('UPDATE channels SET last=? WHERE id=?', id, chId);
     this.sql.exec('INSERT INTO reads (uid,ch,last) VALUES (?,?,?) ON CONFLICT(uid,ch) DO UPDATE SET last=excluded.last', me.id, chId, id);

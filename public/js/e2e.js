@@ -96,7 +96,13 @@ async function fingerprint(uid, pub) {
 }
 
 // ---------- boot ----------
-export async function init(me) {
+let initDone = null;
+const settled = () => initDone || Promise.resolve();
+export function init(me) {
+  initDone = initInner(me);
+  return initDone;
+}
+async function initInner(me) {
   E.me = me.id;
   if (me.bot) { E.status = 'off'; return; }
   if (!supported()) { E.status = 'unsupported'; changed('status'); return; }
@@ -224,6 +230,14 @@ const chanOf = (chId) => {
 };
 // Resolves to the list of recipient ids when the chat is encrypted, or null.
 export async function recipientsFor(chId) {
+  if (chId === 'story') {
+    const S = stateRef;
+    const friends = Object.entries(S.rel || {}).filter(([, v]) => v === 'friend').map(([k]) => k);
+    const ps = await peers([S.me.id, ...friends]);
+    const keyed = [S.me.id, ...friends].filter((u, i) => ps[i]);
+    // a story is only sealed when every friend can open it
+    return keyed.length === friends.length + 1 ? keyed : null;
+  }
   const c = chanOf(chId);
   if (c && c.dm) {
     const users = c.dm.users || [];
@@ -243,7 +257,11 @@ export function isEncrypted(chId) {
   if (c.dm) return (c.dm.users || []).every(u => E.peers.get(u));
   return !!c.ch.e2e;
 }
-export async function warmDm(d) { try { await peers(d.users || []); changed('peers'); } catch {} }
+export async function warmDm(d) {
+  const users = d.users || [];
+  if (users.every(u => E.peers.has(u))) return;
+  try { await peers(users); changed('peers'); } catch {}
+}
 
 // ---------- sealing ----------
 async function wrapKeyFor(ephPriv, peer, uid, iv, raw) {
@@ -358,6 +376,8 @@ async function applyTo(m) {
     E.files.set(f.id, { ...entry.enc, id: f.id, mime: entry.mime });
     att.push(entry);
   }
+  if (typeof p.fx === 'string' && /^(confetti|balloons|fireworks|hearts|lasers|slam)$/.test(p.fx)) m.fx = p.fx;
+  if (p.loc && typeof p.loc === 'object' && Math.abs(+p.loc.lat) <= 90 && Math.abs(+p.loc.lng) <= 180) m.loc = { lat: +p.loc.lat, lng: +p.loc.lng, acc: +p.loc.acc || 0, until: +p.loc.until || 0, stopped: !!p.loc.stopped, name: p.loc.name ? String(p.loc.name).slice(0, 80) : undefined };
   if (p.gif && typeof p.gif === 'object' && GIF_OK.test(String(p.gif.url || '')) && (!p.gif.mp4 || GIF_OK.test(String(p.gif.mp4)))) {
     const g = p.gif;
     att.push({ type: 'gif', url: g.url, mp4: g.mp4 || null, w: +g.w || 0, h: +g.h || 0, title: String(g.title || '').slice(0, 100), src: String(g.src || ''), spoiler: !!g.spoiler });
@@ -365,6 +385,15 @@ async function applyTo(m) {
   // fetch and decrypt file bytes so the normal renderer can use them
   await Promise.all(att.filter(a => a.type === 'file' && !a.once).map(a => fetchFile({ id: a.id, ...a.enc, mime: a.mime }).catch(() => {})));
   m.att = att;
+  if (m.ch === 'story') {
+    m.kind = p.kind === 'photo' ? 'photo' : 'text';
+    m.bg = typeof p.bg === 'string' ? p.bg : null;
+    if (p.file && p.file.id) {
+      const f = { id: p.file.id, key: p.file.key, iv: p.file.iv, mime: String(p.file.mime || 'image/jpeg') };
+      m.file = f.id; m.mime = f.mime;
+      await fetchFile(f).catch(() => {});
+    }
+  }
 }
 function fillReply(m) {
   if (!m.reply || !m.reply.e2e) return;
@@ -375,6 +404,7 @@ function fillReply(m) {
 // Walk any API or socket payload and decrypt every sealed message in it.
 export async function decryptAll(obj) {
   if (!obj || typeof obj !== 'object') return;
+  if (obj.t === 'ready') return;
   const found = [];
   const seen = new Set();
   const visit = (o, depth) => {
@@ -386,6 +416,7 @@ export async function decryptAll(obj) {
   };
   visit(obj, 0);
   if (!found.length) return;
+  await settled();
   await Promise.all(found.map(m => applyTo(m).catch(() => { m.e2eErr = DECRYPT_FAIL.bad; })));
   for (const m of found) fillReply(m);
 }
@@ -405,35 +436,54 @@ async function sealMessage(chId, b, rcpt) {
   const payload = { body: b.body || '' };
   if (files.length) payload.files = files.map(f => { const k = pendingFiles.get(f.id) || E.files.get(f.id); if (!k) throw new ApiError(0, 'That file wasn\'t encrypted. Attach it again.'); return { ...k, id: f.id, spoiler: !!f.spoiler, alt: f.alt || undefined }; });
   if (b.gif) payload.gif = b.gif;
+  if (b.fx) payload.fx = b.fx;
+  if (b.loc) payload.loc = b.loc;
   const env = await seal(chId, payload, rcpt);
   const out = { e2e: env, ment: mentionIds(b.body), files: files.map(f => ({ id: f.id, once: !!f.once })), everyone: /@(everyone|here)\b/.test(b.body || '') || undefined };
   for (const k of ['reply', 'noping', 'silent', 'nonce', 'voice', 'tts', 'poll', 'noembed', 'at']) if (b[k] !== undefined) out[k] = b[k];
   return out;
 }
 async function outgoing(method, path, body) {
-  if (!body || !E.me) return body;
+  if (!body) return body;
+  await settled();
+  if (!E.me) return body;
   let m;
   if (method === 'POST' && (m = /^\/channels\/([0-9a-z]+)\/(messages|scheduled)$/.exec(path))) {
-    if (!body.body && !(body.files && body.files.length) && !body.gif) return body;
+    if (!body.body && !(body.files && body.files.length) && !body.gif && !body.loc) return body;
     const rcpt = await recipientsFor(m[1]);
     if (!rcpt) return body;
     return sealMessage(m[1], body, rcpt);
   }
-  if (method === 'PATCH' && (m = /^\/messages\/([0-9a-z]+)$/.exec(path)) && typeof body.body === 'string') {
+  if (method === 'PATCH' && (m = /^\/messages\/([0-9a-z]+)$/.exec(path)) && (typeof body.body === 'string' || body.loc)) {
     const prev = E.plain.get(m[1]);
     if (!prev) return body;
     const ch = body._ch;
     if (!ch) return body;
     const rcpt = await recipientsFor(ch);
     if (!rcpt) throw new ApiError(0, 'Can\'t edit this encrypted message right now');
-    const payload = { ...(prev.payload || {}), body: body.body };
+    const payload = { ...(prev.payload || {}) };
+    if (typeof body.body === 'string') payload.body = body.body;
+    if (body.loc) payload.loc = body.loc;
     delete payload.ts;
-    return { e2e: await seal(ch, payload, rcpt), ment: mentionIds(body.body) };
+    return { e2e: await seal(ch, payload, rcpt), ment: mentionIds(payload.body) };
+  }
+  if (method === 'PUT' && (m = /^\/channels\/([0-9a-z]+)\/canvas$/.exec(path)) && typeof body.body === 'string') {
+    const rcpt = await recipientsFor(m[1]);
+    if (!rcpt) return body;
+    return { rev: body.rev, e2e: await seal(m[1], { body: body.body }, rcpt) };
+  }
+  if (method === 'POST' && path === '/stories') {
+    const rcpt = await recipientsFor('story');
+    if (!rcpt) return body;
+    const payload = { kind: body.file ? 'photo' : 'text', body: body.body || '', bg: body.bg || null };
+    if (body.file) { const k = pendingFiles.get(body.file); if (!k) throw new ApiError(0, 'That photo wasn\'t encrypted. Pick it again.'); payload.file = { ...k, id: body.file }; }
+    return { e2e: await seal('story', payload, rcpt), file: body.file || undefined };
   }
   return body;
 }
 async function encryptUpload(file, chId) {
   if (!chId) return null;
+  await settled();
   const rcpt = await recipientsFor(chId);
   if (!rcpt) return null;
   if (!ready()) throw new ApiError(0, 'Set up encryption on this device first');

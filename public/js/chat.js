@@ -12,6 +12,7 @@ import { navigate } from './app.js';
 import * as MOD from './mod.js';
 import * as AP from './apps.js';
 import * as SEC from './secure.js';
+import * as EX from './extras.js';
 
 const GROUP_MS = 7 * 60 * 1000;
 const drafts = new Map();
@@ -123,6 +124,8 @@ export function chatView(chId, opts = {}) {
     rename: { ic: 'edit', text: (m) => [who(m.author), ' renamed the group to ', h('b', null, m.body)] },
     ttl: { ic: 'hourglass', text: (m) => SEC.sysText(m, who) },
     e2e: { ic: 'lock', text: (m) => SEC.sysText(m, who) },
+    theme: { ic: 'palette', text: (m) => [who(m.author), ' changed the chat theme to ', h('b', null, (EX.THEMES.find(t => t[0] === m.body) || [0, m.body])[1])] },
+    'checkin.miss': { ic: 'alert', text: (m) => [who(m.author), ' didn\'t check in on time'] },
   };
 
   function automodEl(m) {
@@ -162,6 +165,7 @@ export function chatView(chId, opts = {}) {
   function msgEl(m, compact) {
     const t = m.nonce ? Date.now() : idTime(m.id);
     if (m.kind === 'automod') return automodEl(m);
+    if (m.kind === 'checkin') return EX.checkinEl(m, who);
     if (SYS[m.kind]) {
       const sd = SYS[m.kind];
       return h('div.msg.sys-msg', { dataset: { id: m.id } },
@@ -175,6 +179,7 @@ export function chatView(chId, opts = {}) {
     const silent = (m.flags & F_SILENT) ? h('span.flag-ic', { title: 'Silent message' }, icon('bellOff', 'sm')) : null;
     if (compact) {
       el.append(h('div.gutter', null, h('span.stamp', { title: fullDate(t) }, timeOf(t))));
+      if (m.expires || m.e2eUnverified) content.append(h('div.meta-float', null, ...SEC.metaBits(m)));
     } else {
       const av = m.as ? AP.asAvatar(m, 40) : avatar(m.author, 40);
       if (!m.as) av.onclick = () => profileCard(av, m.author);
@@ -185,6 +190,7 @@ export function chatView(chId, opts = {}) {
         m.as ? h('span.author', null, m.as.name) : h('span.author', { style: nameStyle(server ? sid : null, m.author, { color: true }), onclick: (e) => profileCard(e.currentTarget, m.author) }, displayName(m.author, sid)),
         AP.appTag(m), m.as ? null : roleIcon(m.author), m.as ? null : userTag(m.author),
         h('time', { title: fullDate(t) }, stampOf(t)), silent, ...SEC.metaBits(m),
+        (m.flags & 256) ? h('span.auto-tag', null, 'Auto-reply') : null,
         (m.flags & 32) ? h('span.pub-chip', { title: 'Published to followers' }, icon('megaphone', 'sm')) : null));
     }
     if (m.fwd) content.append(fwdEl(m));
@@ -198,6 +204,7 @@ export function chatView(chId, opts = {}) {
       }
       content.append(atts);
     }
+    if (m.loc) content.append(EX.locEl(m));
     if (m.poll) content.append(pollEl(m));
     if (m.embeds && m.embeds.length && !(m.flags & F_NOEMBED)) content.append(embedsEl(m));
     if (m.comps && m.comps.length) content.append(AP.compsEl(m, wireBody));
@@ -780,6 +787,15 @@ export function chatView(chId, opts = {}) {
     const ta = h('textarea', { rows: 1, placeholder: `Message ${label}`, enterKeyHint: 'send', spellcheck: true });
     ta.value = drafts.get(chId) || '';
     const ctxBar = h('div', { style: { display: 'none' } });
+    let pendingFx = null;
+    const fxChip = h('button.fx-chip', { title: 'Remove effect', style: { display: 'none' }, onclick: () => setFx(null) });
+    const setFx = (k) => {
+      pendingFx = k;
+      const e = EX.EFFECTS.find(x => x[0] === k);
+      clear(fxChip);
+      fxChip.style.display = e ? '' : 'none';
+      if (e) fxChip.append(h('span', null, e[2]), e[1], icon('x', 'sm'));
+    };
     const tray = h('div.tray', { style: { display: 'none' } });
     const typingEl = h('div.typing');
     let reply = null, replyPing = true;
@@ -876,7 +892,9 @@ export function chatView(chId, opts = {}) {
         await Promise.all(pend.map(p => p.promise));
         const fl = pend.filter(p => p.id).map(p => ({ id: p.id, spoiler: p.spoiler || undefined, alt: p.alt || undefined, once: p.once || undefined }));
         if (!body && !fl.length && !extra.gif) return;
-        await api('POST', `/channels/${chId}/messages`, { body, files: fl, gif: extra.gif, reply: replyTo && replyTo.id, noping: replyTo && !ping, silent: sendOpts.silent, tts: sendOpts.tts, nonce });
+        const fx = sendOpts.fx || pendingFx || undefined;
+        setFx(null);
+        await api('POST', `/channels/${chId}/messages`, { body, files: fl, gif: extra.gif, reply: replyTo && replyTo.id, noping: replyTo && !ping, silent: sendOpts.silent, tts: sendOpts.tts, fx, nonce });
         startSlow();
       } catch (x) {
         toast(x.message, true);
@@ -914,7 +932,7 @@ export function chatView(chId, opts = {}) {
       if (cmd) {
         const q = cmd[1].toLowerCase();
         const own = COMMANDS.filter(c => c.name.startsWith(q) && (!c.perm || (server && c.perm.split('|').some(p => P(p))))).map(c => ({ glyph: icon('slash', 'sm'), label: '/' + c.name + (c.arg ? ` ` : ''), dim: c.desc, insert: `/${c.name} `, argHint: c.arg }));
-        const items = [...own, ...AP.slashItems(chId, q, new Set(COMMANDS.map(c => c.name)))].slice(0, 30);
+        const items = [...EX.quickItems(q), ...own, ...AP.slashItems(chId, q, new Set(COMMANDS.map(c => c.name)))].slice(0, 30);
         if (!items.length) { if (!AP.cachedCommands(chId)) AP.loadCommands(chId).then(() => { if (/^\/\w*$/.test(ta.value.slice(0, ta.selectionStart))) checkAc(); }); return closeAc(); }
         ac = { items, sel: 0, start: 0, end: pos, kind: '/' };
         return drawAc();
@@ -1008,6 +1026,9 @@ export function chatView(chId, opts = {}) {
       { label: 'Upload a file', icon: 'upload', run: async () => addFiles(await pickFile('', true)) },
       { label: 'Create a poll', icon: 'poll', run: () => pollModal(chId) },
       { label: 'Voice message', icon: 'mic', run: () => startRecording() },
+      !server ? { label: 'Share location', icon: 'mapPin', run: () => EX.locationModal(chId, (b) => api('POST', `/channels/${chId}/messages`, b)) } : null,
+      !server ? { label: 'Check in', icon: 'shield', run: () => EX.checkinModal(chId) } : null,
+      { label: 'Send with effect', icon: 'wand', run: () => EX.effectMenu(plusBtn, (k) => { setFx(k); ta.focus(); }) },
       '-',
       { label: 'Schedule this message', icon: 'clock', run: () => { const t = ta.value.trim(); if (!t) { toast('Write something first'); return; } scheduleModal(chId, encode(t, server && server.id), { onDone: () => { ta.value = ''; drafts.delete(chId); grow(); } }); } },
       { label: 'Send silently', icon: 'bellOff', run: () => { if (!ta.value.trim()) { toast('Write something first'); return; } ta.value = '/silent ' + ta.value; send(); } },
@@ -1056,7 +1077,7 @@ export function chatView(chId, opts = {}) {
       drafts.set(chId, ta.value);
     }
 
-    const bar = h('div.compose-bar', null, plusBtn, ta, gifBtn, emoBtn, micBtn, sendBtn);
+    const bar = h('div.compose-bar', null, plusBtn, fxChip, ta, gifBtn, emoBtn, micBtn, sendBtn);
     const slowEl = h('span.slow-count');
     let slowTimer = null;
     function startSlow() {
