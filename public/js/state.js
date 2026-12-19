@@ -16,7 +16,52 @@ export const S = {
   msgs: new Map(),        // ch -> {list:[], more:bool, loaded:bool}
   route: { view: 'home' },
   connected: false,
+  rel: {},                // uid -> friend | in | out | block
+  prefs: {},              // synced settings
+  receipts: {},           // ch -> { uid: lastReadId }
+  saved: new Set(),       // saved message ids
+  due: 0,                 // reminders that fired and haven't been seen
+  holdRead: new Set(),    // channels marked unread while open
 };
+
+export const F_SILENT = 1, F_NOPING = 2, F_NOEMBED = 4, F_VOICE = 8, F_EVERYONE = 16;
+
+export function pref(k, fallback = null) {
+  const v = S.prefs[k];
+  if (v === undefined || v === null) return fallback;
+  if (typeof v === 'string' && /^[{\[]/.test(v)) { try { return JSON.parse(v); } catch {} }
+  return v;
+}
+// Notification level for a channel: all | mentions | none, after mutes.
+export function notifyLevel(chId) {
+  const c = S.channels.get(chId);
+  const now = Date.now();
+  const look = (id) => { const p = pref('n:' + id); return p && typeof p === 'object' ? p : null; };
+  const isMuted = (p) => p && p.mute && (p.mute === -1 || p.mute > now);
+  const chP = look(chId), parentP = c && c.parent ? look(c.parent) : null, sP = c && c.sid ? look(c.sid) : null;
+  if (isMuted(chP) || isMuted(parentP) || isMuted(sP)) return 'none';
+  const lvl = (chP && chP.level) || (parentP && parentP.level) || (sP && sP.level);
+  if (lvl) return lvl;
+  return c && c.sid ? 'mentions' : 'all';
+}
+export function isMuted(id) {
+  const p = pref('n:' + id);
+  return !!(p && typeof p === 'object' && p.mute && (p.mute === -1 || p.mute > Date.now()));
+}
+export function mentionsMe(msg) {
+  if (!msg || msg.author === S.me.id) return false;
+  if (msg.body && msg.body.includes(`<@${S.me.id}>`)) return true;
+  if (msg.flags & F_EVERYONE) return true;
+  if (msg.reply && msg.reply.author === S.me.id && !(msg.flags & F_NOPING)) return true;
+  return false;
+}
+export function dmTitle(d) {
+  if (!d) return '';
+  if (d.name) return d.name;
+  const others = d.users.filter(u => u !== S.me.id);
+  if (!others.length) return displayName(S.me.id);
+  return others.map(displayName).join(', ');
+}
 
 const subs = new Map();
 export function on(topic, fn) {
@@ -39,10 +84,16 @@ function putServer(s) {
   S.servers.set(s.id, s);
   for (const c of s.channels) S.channels.set(c.id, c);
 }
-function putDm(d) {
+export function putDm(d) {
+  if (!d || !d.id) return;
+  const { user: u, ...rest } = d;
+  if (u) S.users[u.id] = u;
+  d = rest;
   S.dms.set(d.id, d);
-  S.channels.set(d.id, { id: d.id, kind: 'dm', sid: null, last: d.last });
+  S.channels.set(d.id, { id: d.id, kind: 'dm', sid: null, last: d.last, group: d.group });
 }
+export const isRequest = (d) => !!(d && d.req && d.req.includes(S.me.id));
+export const isIgnored = (d) => !!(d && d.ign && d.ign.includes(S.me.id));
 function setVoice(ch, cid, state) {
   if (!S.voice.has(ch)) S.voice.set(ch, new Map());
   const m = S.voice.get(ch);
@@ -87,6 +138,12 @@ export function apply(m) {
       for (const d of m.dms) putDm(d);
       S.reads = m.reads;
       S.dmUnread = m.dmUnread || {};
+      S.mentions = m.mentions || {};
+      S.rel = m.rel || {};
+      S.prefs = m.prefs || {};
+      S.receipts = m.receipts || {};
+      S.saved = new Set(m.saved || []);
+      S.due = m.due || 0;
       S.online = new Set(m.online);
       for (const v of m.voice) setVoice(v.ch, v.cid, v);
       // keep message caches but mark stale so open channel refetches
@@ -174,6 +231,58 @@ export function apply(m) {
       for (const u of m.online || []) S.online.add(u);
       putDm(m.dm);
       emit('nav');
+      emit('dm', m.dm.id);
+      break;
+    }
+    case 'dm.gone': {
+      S.dms.delete(m.id); S.channels.delete(m.id); S.msgs.delete(m.id);
+      emit('channel.gone', m.id);
+      emit('nav');
+      break;
+    }
+    case 'rel': {
+      if (m.user) S.users[m.user.id] = m.user;
+      if (m.online) S.online.add(m.uid);
+      if (m.state) S.rel[m.uid] = m.state; else delete S.rel[m.uid];
+      emit('rel', m);
+      break;
+    }
+    case 'pref': {
+      if (m.v === null || m.v === undefined) delete S.prefs[m.k]; else S.prefs[m.k] = m.v;
+      emit('prefs', m.k);
+      emit('unread');
+      break;
+    }
+    case 'receipt': {
+      (S.receipts[m.ch] ||= {})[m.uid] = m.id;
+      emit('receipt', m.ch);
+      break;
+    }
+    case 'saved': {
+      if (m.on) S.saved.add(m.mid); else S.saved.delete(m.mid);
+      emit('saved', m.mid);
+      break;
+    }
+    case 'due': { S.due = m.n; emit('saved'); break; }
+    case 'remind': {
+      Object.assign(S.users, Object.fromEntries(Object.entries(m.users || {}).filter(([k]) => !S.users[k])));
+      S.due = m.due || S.due + 1;
+      emit('remind', m);
+      emit('saved');
+      break;
+    }
+    case 'poll': {
+      const cache = S.msgs.get(m.ch);
+      const msg = cache && cache.list.find(x => x.id === m.mid);
+      if (msg) { msg.poll = m.poll; emit('msg.edit', msg); }
+      break;
+    }
+    case 'thread': {
+      const cache = S.msgs.get(m.ch);
+      const msg = cache && cache.list.find(x => x.id === m.mid);
+      if (msg) { msg.thread = m.thread; emit('msg.edit', msg); }
+      const t = m.thread && S.channels.get(m.thread.id);
+      if (t) { t.last = m.thread.last; emit('nav'); }
       break;
     }
     case 'msg': {
@@ -183,15 +292,16 @@ export function apply(m) {
       const d = S.dms.get(msg.ch);
       if (d) d.last = msg.id;
       const cache = S.msgs.get(msg.ch);
-      if (cache && cache.loaded) {
+      if (m.users) for (const [k, v] of Object.entries(m.users)) if (!S.users[k]) S.users[k] = v;
+      if (cache && cache.loaded && !cache.detached) {
         const pend = m.nonce ? cache.list.findIndex(x => x.nonce === m.nonce) : -1;
         if (pend >= 0) cache.list[pend] = msg;
         else if (!cache.list.find(x => x.id === msg.id)) cache.list.push(msg);
       }
       if (msg.author === S.me.id) S.reads[msg.ch] = msg.id;
-      else {
+      else if (msg.kind === 'msg' || msg.kind === 'call') {
         if (d) S.dmUnread[msg.ch] = (S.dmUnread[msg.ch] || 0) + 1;
-        if (msg.body && msg.body.includes(`<@${S.me.id}>`)) S.mentions[msg.ch] = (S.mentions[msg.ch] || 0) + 1;
+        else if (mentionsMe(msg)) S.mentions[msg.ch] = (S.mentions[msg.ch] || 0) + 1;
       }
       // a message ends that person's typing indicator
       const tm = S.typing.get(msg.ch);
@@ -217,7 +327,11 @@ export function apply(m) {
       const msg = cache && cache.list.find(x => x.id === m.mid);
       if (msg) {
         let r = msg.reactions.find(x => x.e === m.e);
-        if (m.on) {
+        if (m.users) {
+          if (!m.users.length) msg.reactions = msg.reactions.filter(x => x !== r);
+          else if (r) { r.users = m.users; r.supers = m.supers || []; }
+          else msg.reactions.push({ e: m.e, users: m.users, supers: m.supers || [] });
+        } else if (m.on) {
           if (!r) { r = { e: m.e, users: [] }; msg.reactions.push(r); }
           if (!r.users.includes(m.uid)) r.users.push(m.uid);
         } else if (r) {
@@ -229,9 +343,16 @@ export function apply(m) {
       break;
     }
     case 'read': {
-      if ((S.reads[m.ch] || '') < m.id) S.reads[m.ch] = m.id;
-      delete S.dmUnread[m.ch];
-      delete S.mentions[m.ch];
+      if (m.unread !== undefined) {
+        S.reads[m.ch] = m.id;
+        if (S.dms.has(m.ch)) S.dmUnread[m.ch] = m.unread;
+        S.holdRead.add(m.ch);
+        emit('marked', m.ch);
+      } else {
+        if ((S.reads[m.ch] || '') < m.id) S.reads[m.ch] = m.id;
+        delete S.dmUnread[m.ch];
+        delete S.mentions[m.ch];
+      }
       emit('unread');
       break;
     }

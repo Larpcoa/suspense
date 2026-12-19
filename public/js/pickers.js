@@ -225,7 +225,7 @@ function gifPane(opts) {
   body.addEventListener('scroll', () => {
     if (more && !busy && cols && body.scrollTop + body.clientHeight > body.scrollHeight - 300) load(false);
   });
-  home();
+  if (opts.query) { input.value = opts.query; q = opts.query; load(true); } else home();
   return wrap;
 }
 

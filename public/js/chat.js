@@ -1,32 +1,42 @@
-// The message list + composer for a text channel or DM.
-import { h, icon, clear, idTime, timeOf, dayOf, stampOf, sameDay, bytes, toast, copyText, debounce } from './util.js';
+// The message list + composer for a text channel, thread or DM.
+import { h, icon, clear, idTime, timeOf, dayOf, stampOf, sameDay, bytes, toast, copyText, debounce, relTime, untilText, fullDate } from './util.js';
 import { api, upload, fileUrl, emojiUrl } from './api.js';
-import { S, on, emit, user, displayName, serverOf, allEmojis } from './state.js';
-import { render, isJumbo, plain, encode, decode } from './markdown.js';
-import { openPicker, emojiGlyph, recentEmoji, emojiList, loadEmoji, customToken } from './pickers.js';
-import { avatar, profileCard, lightbox, menu, confirmModal, pickFile } from './ui.js';
+import { S, on, emit, user, displayName, serverOf, allEmojis, pref, mentionsMe, dmTitle, isRequest, F_SILENT, F_NOPING, F_VOICE, F_NOEMBED } from './state.js';
+import { render, isJumbo, plain, encode, decode, stamp } from './markdown.js';
+import { openPicker, emojiGlyph, recentEmoji, emojiList, loadEmoji } from './pickers.js';
+import { avatar, profileCard, lightbox, menu, confirmModal, pickFile, popover, closePop } from './ui.js';
+import { pollModal, scheduleModal, scheduledList, remindMenu, forwardModal, attachmentModal, voiceRecorder, sendVoice, COMMANDS, runCommand } from './compose.js';
+import { pinsPanel, placeLabel, jumpTo, msgPreview } from './panels.js';
+import { blockUser, groupIcon } from './social.js';
+import { navigate } from './app.js';
 
 const GROUP_MS = 7 * 60 * 1000;
 const drafts = new Map();
 let socketRef = null;
 export function setChatSocket(s) { socketRef = s; }
+const devMode = () => localStorage.getItem('suspense.dev') === '1';
 
 export function chatView(chId, opts = {}) {
   const ch = S.channels.get(chId);
   const server = serverOf(chId);
   const isDm = ch.kind === 'dm';
   const dm = isDm ? S.dms.get(chId) : null;
-  const other = dm ? dm.users.find(u => u !== S.me.id) || S.me.id : null;
+  const other = dm && !dm.group ? dm.users.find(u => u !== S.me.id) || S.me.id : null;
+  const canManage = isDm || (server && server.owner === S.me.id);
+  const label = isDm ? (dm.group ? dmTitle(dm) : '@' + displayName(other)) : ch.kind === 'thread' ? ch.name : '#' + ch.name;
 
   const inner = h('div.msgs-inner');
   const scroller = h('div.msgs.scroll', null, inner);
-  const jump = h('button.jump-new', { onclick: () => scrollBottom(true) }, h('span', null, 'New messages below'), h('span', null, 'Jump ↓'));
+  const jump = h('button.jump-new', { onclick: () => { if (cache() && cache().detached) toPresent(); else scrollBottom(true); } }, h('span.jl', null, 'New messages below'), h('span', null, 'Jump ↓'));
+  const unreadBar = h('div.unread-bar', null,
+    h('button.grow', { onclick: () => { const n = inner.querySelector('.new-line'); if (n) n.scrollIntoView({ block: 'center', behavior: 'smooth' }); } }, h('span.ub-text')),
+    h('button', { onclick: () => { S.holdRead.delete(chId); unreadFrom = null; unreadBar.classList.remove('show'); inner.querySelector('.new-line')?.remove(); markRead(true); } }, 'Mark as read', icon('check', 'sm')));
   const comp = composer();
-  const root = h('div.chat', null, jump, scroller, comp.el);
+  const root = h('div.chat', null, unreadBar, jump, scroller, comp.el);
   const subs = [];
-  let unreadFrom = null;   // first unread message id when channel opened
-  let loadingOlder = false;
-  const nodes = new Map(); // msg id -> element
+  let unreadFrom = null;
+  let loadingOlder = false, loadingNewer = false;
+  const nodes = new Map();
 
   const cache = () => S.msgs.get(chId);
   const atBottom = () => scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 40;
@@ -37,16 +47,30 @@ export function chatView(chId, opts = {}) {
 
   // ---------- rendering ----------
   function intro() {
+    if (isDm && dm.group) {
+      return h('div.chat-start', null, groupIcon(dm, 72), h('h2', { style: { marginTop: '12px' } }, dmTitle(dm)), h('p', null, 'This is the start of the group.'));
+    }
     if (isDm) {
       return h('div.chat-start', null, avatar(other, 72), h('h2', { style: { marginTop: '12px' } }, displayName(other)),
         h('p', null, '@' + user(other).name));
+    }
+    if (ch.kind === 'thread') {
+      const box = h('div.chat-start', null, h('div.big', null, icon('thread')), h('h2', null, ch.name), h('p', null, 'Started by ', h('b', null, displayName(ch.owner))));
+      const holder = h('div.thread-origin');
+      box.append(holder);
+      if (ch.pmid) api('GET', `/channels/${ch.parent}/messages?around=${ch.pmid}&limit=2`).then(r => {
+        for (const [k, v] of Object.entries(r.users)) if (!S.users[k]) S.users[k] = v;
+        const pm = r.messages.find(m => m.id === ch.pmid);
+        if (pm) holder.append(msgPreview(pm));
+      }).catch(() => {});
+      return box;
     }
     return h('div.chat-start', null, h('div.big', null, icon('hash')), h('h2', null, `Welcome to #${ch.name}`),
       ch.topic ? h('p', null, ch.topic) : null);
   }
 
   function grouped(prev, m) {
-    if (!prev || prev.kind !== 'msg' || m.kind !== 'msg' || m.reply) return false;
+    if (!prev || prev.kind !== 'msg' || m.kind !== 'msg' || m.reply || m.fwd || prev.fwd) return false;
     if (prev.author !== m.author) return false;
     const a = prev.nonce ? Date.now() : idTime(prev.id), b = m.nonce ? Date.now() : idTime(m.id);
     return b - a < GROUP_MS && sameDay(a, b);
@@ -57,15 +81,15 @@ export function chatView(chId, opts = {}) {
     const offset = scroller.scrollHeight - scroller.scrollTop;
     clear(inner);
     nodes.clear();
-    if (!c || !c.loaded) { inner.append(h('div.loading-older', null, 'Loading messages…')); return; }
-    if (c.more) inner.append(h('div.loading-older', null, 'Loading older messages…'));
+    if (!c || !c.loaded) { inner.append(h('div.loading-older', null, h('div.spin'))); return; }
+    if (c.more) inner.append(h('div.loading-older', null, h('div.spin')));
     else inner.append(intro());
     let prev = null;
-    for (const m of c.list) {
-      appendNode(m, prev);
-      prev = m;
-    }
+    for (const m of c.list) { appendNode(m, prev); prev = m; }
+    if (c.detached) inner.append(h('div.loading-older', null, h('div.spin')));
     if (keepBottomOffset) scroller.scrollTop = scroller.scrollHeight - offset;
+    placeSeen();
+    syncUnreadBar();
   }
 
   function appendNode(m, prev) {
@@ -74,39 +98,68 @@ export function chatView(chId, opts = {}) {
     if (unreadFrom && m.id === unreadFrom) inner.append(h('div.new-line', null, 'NEW'));
     const el = msgEl(m, grouped(prev, m));
     nodes.set(m.id || m.nonce, el);
-    inner.append(el);
+    const tail = inner.lastElementChild;
+    if (tail && tail.classList.contains('loading-older') && tail !== inner.firstElementChild) tail.before(el); else inner.append(el);
   }
+
+  const who = (uid) => h('b.sys-who', { onclick: (e) => profileCard(e.currentTarget, uid) }, displayName(uid));
+  const SYS = {
+    join: { ic: 'arrow', text: (m) => [who(m.author), ' joined'] },
+    call: { ic: 'phone', text: (m) => [who(m.author), ' started a call'] },
+    pin: { ic: 'pin', text: (m) => [who(m.author), ' pinned ', h('a', { onclick: () => jumpTo({ id: m.body, ch: m.ch }) }, 'a message'), ' to this channel. ', h('a', { onclick: (e) => pinsPanel(e.currentTarget, m.ch) }, 'See all pinned messages'), '.'] },
+    thread: { ic: 'thread', text: (m) => { const t = S.channels.get(m.body); return [who(m.author), ' started a thread: ', t ? h('a', { onclick: () => navigate(`/s/${t.sid}/${t.id}`) }, t.name) : h('i', null, 'deleted thread')]; } },
+    add: { ic: 'userPlus', text: (m) => [who(m.author), ' added ', who(m.body), ' to the group'] },
+    remove: { ic: 'out', text: (m) => [who(m.author), ' removed ', who(m.body), ' from the group'] },
+    leave: { ic: 'out', text: (m) => [who(m.author), ' left the group'] },
+    rename: { ic: 'edit', text: (m) => [who(m.author), ' renamed the group to ', h('b', null, m.body)] },
+  };
 
   function msgEl(m, compact) {
     const t = m.nonce ? Date.now() : idTime(m.id);
-    if (m.kind === 'join' || m.kind === 'call') {
-      return h('div.msg', { dataset: { id: m.id } },
-        h('div.gutter', null, icon(m.kind === 'join' ? 'arrow' : 'phone', 'sm')),
-        h('div.sys', null, h('b', { style: { cursor: 'pointer' }, onclick: (e) => profileCard(e.currentTarget, m.author) }, displayName(m.author)),
-          m.kind === 'join' ? ' joined' : ' started a call',
-          h('time', { style: { fontSize: '12px' } }, ' ' + stampOf(t))));
+    if (SYS[m.kind]) {
+      const sd = SYS[m.kind];
+      return h('div.msg.sys-msg', { dataset: { id: m.id } },
+        h('div.gutter', null, icon(sd.ic, 'sm')),
+        h('div.sys', null, h('span', null, sd.text(m)), h('time', null, stampOf(t))));
     }
     const mine = m.author === S.me.id;
     const u = user(m.author);
-    const mentioned = m.body && (m.body.includes(`<@${S.me.id}>`));
-    const el = h('div.msg' + (compact ? '' : '.head') + (m.reply && !compact ? '.has-reply' : '') + (m.nonce ? '.pending' : '') + (mentioned ? '.mention' : ''), { dataset: { id: m.id || '' } });
+    const el = h('div.msg' + (compact ? '' : '.head') + (m.reply && !compact ? '.has-reply' : '') + (m.nonce ? '.pending' : '') + (mentionsMe(m) ? '.mention' : ''), { dataset: { id: m.id || '' } });
     const content = h('div.content', { style: { minWidth: 0 } });
+    const silent = (m.flags & F_SILENT) ? h('span.flag-ic', { title: 'Silent message' }, icon('bellOff', 'sm')) : null;
     if (compact) {
-      el.append(h('div.gutter', null, h('span.stamp', { title: stampOf(t) }, timeOf(t))));
+      el.append(h('div.gutter', null, h('span.stamp', { title: fullDate(t) }, timeOf(t))));
     } else {
       const av = avatar(m.author, 40);
-      av.onclick = (e) => profileCard(av, m.author);
+      av.onclick = () => profileCard(av, m.author);
       el.append(h('div.gutter', null, av));
       if (m.reply) content.append(replyRef(m.reply));
       content.append(h('div.msg-meta', null,
         h('span.author', { style: { color: u.color }, onclick: (e) => profileCard(e.currentTarget, m.author) }, u.display),
-        h('time', { title: new Date(t).toLocaleString() }, stampOf(t))));
+        h('time', { title: fullDate(t) }, stampOf(t)), silent));
     }
+    if (m.fwd) content.append(fwdEl(m));
     content.append(bodyEl(m));
-    if (m.att && m.att.length) content.append(attsEl(m.att));
+    if (m.att && m.att.length) content.append(attsEl(m.att, m));
+    if (m.poll) content.append(pollEl(m));
+    if (m.embeds && m.embeds.length && !(m.flags & F_NOEMBED)) content.append(embedsEl(m));
+    if (m.thread) content.append(threadChip(m.thread));
     if (m.reactions && m.reactions.length) content.append(reactsEl(m));
     el.append(content);
-    if (!m.nonce) el.append(toolsEl(m, mine));
+    if (!m.nonce) {
+      el.append(toolsEl(m, mine));
+      el.addEventListener('contextmenu', (e) => {
+        if (e.target.closest('a, video, audio, input, textarea')) return;
+        e.preventDefault();
+        fullMenu({ x: e.clientX, y: e.clientY, getBoundingClientRect: () => ({ left: e.clientX, right: e.clientX, top: e.clientY, bottom: e.clientY, width: 0, height: 0 }) }, m, mine, 'bottom-start');
+      });
+      if (matchMedia('(pointer: coarse)').matches) {
+        let timer;
+        el.addEventListener('touchstart', (e) => { timer = setTimeout(() => fullMenu(el, m, mine, 'bottom-start'), 480); }, { passive: true });
+        el.addEventListener('touchend', () => clearTimeout(timer));
+        el.addEventListener('touchmove', () => clearTimeout(timer), { passive: true });
+      }
+    }
     return el;
   }
 
@@ -117,24 +170,35 @@ export function chatView(chId, opts = {}) {
       h('span', null, r.body ? plain(r.body) : (r.att ? 'Click to see attachment' : '')));
   }
 
-  function bodyEl(m) {
-    if (!m.body) return h('div.body', { style: { display: 'none' } });
-    const imgOnly = /^https?:\/\/\S+\.(gif|png|jpe?g|webp)(\?\S*)?$/i.test(m.body.trim());
-    const el = h('div.body' + (isJumbo(m.body) ? '.jumbo' : ''));
-    if (imgOnly) {
-      const src = m.body.trim();
-      el.append(h('div.att-media', { style: { maxWidth: '360px' }, onclick: () => lightbox(src) }, h('img', { src, loading: 'lazy', referrerpolicy: 'no-referrer', alt: '', onload: () => keepPinned() })));
-    } else {
-      el.innerHTML = render(m.body);
-      if (m.edited) el.append(h('span.edited', { title: 'Edited ' + new Date(m.edited).toLocaleString() }, '(edited)'));
-    }
+  function wireBody(el) {
     el.addEventListener('click', (e) => {
       const sp = e.target.closest('.spoiler');
       if (sp) sp.classList.add('shown');
-      const me = e.target.closest('.ment');
+      const me = e.target.closest('.ment[data-uid]');
       if (me) profileCard(me, me.dataset.uid, 'bottom-start');
+      const cm = e.target.closest('.chan-ment[data-ch]');
+      if (cm) { const c = S.channels.get(cm.dataset.ch); if (c) navigate(`/s/${c.sid}/${c.id}`); }
+      const pre = e.target.closest('pre');
+      if (pre && e.target.closest('.copy-code')) copyText(pre.querySelector('code').textContent);
     });
+    for (const pre of el.querySelectorAll('pre')) pre.append(h('button.copy-code', { title: 'Copy' }, icon('copy', 'sm')));
     return el;
+  }
+
+  function bodyEl(m) {
+    if (!m.body) return h('div.body', { style: { display: 'none' } });
+    const trimmed = m.body.trim();
+    const embedOnly = m.embeds && m.embeds.length === 1 && m.embeds[0].type === 'image' && /^https?:\/\/\S+$/.test(trimmed);
+    if (embedOnly) return h('div.body', { style: { display: 'none' } });
+    const imgOnly = !m.embeds && /^https?:\/\/\S+\.(gif|png|jpe?g|webp)(\?\S*)?$/i.test(trimmed);
+    const el = h('div.body' + (isJumbo(m.body) ? '.jumbo' : ''));
+    if (imgOnly) {
+      el.append(h('div.att-media', { style: { maxWidth: '360px' }, onclick: () => lightbox(trimmed) }, h('img', { src: trimmed, loading: 'lazy', referrerpolicy: 'no-referrer', alt: '', onload: () => keepPinned() })));
+    } else {
+      el.innerHTML = render(m.body);
+      if (m.edited) el.append(h('span.edited', { title: 'Edited ' + fullDate(m.edited) }, '(edited)'));
+    }
+    return wireBody(el);
   }
 
   function fit(w, hgt, maxW = 420, maxH = 320) {
@@ -143,36 +207,169 @@ export function chatView(chId, opts = {}) {
     return { width: Math.round(w * s) + 'px', height: Math.round(hgt * s) + 'px' };
   }
 
-  function attsEl(att) {
+  const spoilerWrap = (el, on) => {
+    if (!on) return el;
+    el.classList.add('att-spoiler');
+    el.append(h('span.spoiler-tag', null, 'SPOILER'));
+    el.addEventListener('click', (e) => { if (el.classList.contains('att-spoiler')) { e.stopPropagation(); e.preventDefault(); el.classList.remove('att-spoiler'); } }, true);
+    return el;
+  };
+
+  function attsEl(att, m) {
     const box = h('div.atts');
+    const media = att.filter(a => a.type === 'file' && (a.mime.startsWith('image/')) && !(m && (m.flags & F_VOICE)));
+    const gallery = media.length >= 2 ? h('div.gallery.n' + Math.min(media.length, 5)) : null;
+    if (gallery) box.append(gallery);
     for (const a of att) {
       if (a.type === 'gif') {
-        const media = a.mp4
+        const mediaEl = a.mp4
           ? h('video', { src: a.mp4, autoplay: true, loop: true, muted: true, playsInline: true, poster: a.url })
           : h('img', { src: a.url, alt: a.title || 'GIF', loading: 'lazy' });
-        box.append(h('div.att-media.att-gif', { style: fit(a.w, a.h, 360, 300), title: a.title }, media, h('span.src', null, (a.src || 'gif').toUpperCase())));
+        box.append(spoilerWrap(h('div.att-media.att-gif', { style: fit(a.w, a.h, 360, 300), title: a.title }, mediaEl, h('span.src', null, (a.src || 'gif').toUpperCase())), a.spoiler));
         continue;
       }
       const url = fileUrl(a.id, a.name);
       if (a.mime.startsWith('image/')) {
-        box.append(h('div.att-media', { style: fit(a.w, a.h), onclick: () => lightbox(url, 'image', a.name) }, h('img', { src: url, alt: a.name, loading: 'lazy' })));
+        const img = h('img', { src: url, alt: a.alt || a.name, loading: 'lazy' });
+        const tile = spoilerWrap(h('div.att-media', { style: gallery ? null : fit(a.w, a.h), onclick: () => lightbox(url, 'image', a.alt || a.name) }, img,
+          a.alt ? h('span.alt-badge', { title: a.alt }, 'ALT') : null), a.spoiler);
+        (gallery || box).append(tile);
       } else if (a.mime.startsWith('video/')) {
-        box.append(h('div.att-video', null, h('video', { src: url, controls: true, preload: 'metadata', style: fit(a.w, a.h, 420, 340) })));
+        box.append(spoilerWrap(h('div.att-video', null, h('video', { src: url, controls: true, preload: 'metadata', style: fit(a.w, a.h, 420, 340) })), a.spoiler));
+      } else if (a.mime.startsWith('audio/') && (a.wave || (m && (m.flags & F_VOICE)))) {
+        box.append(voicePlayer(url, a));
       } else if (a.mime.startsWith('audio/')) {
         box.append(h('div.att-file', null, icon('voice'), h('div.meta', null, h('a', { href: url, target: '_blank' }, a.name), h('audio', { src: url, controls: true, preload: 'none', style: { width: '100%', marginTop: '6px', height: '32px' } }))));
       } else {
-        box.append(h('div.att-file', null, icon('file'), h('div.meta', null, h('a', { href: url, download: a.name }, a.name), h('span', null, bytes(a.size)))));
+        box.append(spoilerWrap(h('div.att-file', null, icon('file'), h('div.meta', null, h('a', { href: url, download: a.name }, a.name), h('span', null, bytes(a.size)))), a.spoiler));
       }
     }
     return box;
   }
 
+  function voicePlayer(url, a) {
+    const wave = (a.wave && a.wave.length ? a.wave : Array.from({ length: 40 }, () => 60)).map(v => Math.max(0.12, v / 255));
+    const bars = wave.map(v => h('i', { style: { height: (v * 100) + '%' } }));
+    const fmt = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+    const time = h('span.vm-time', null, fmt(a.dur || 0));
+    const audio = new Audio();
+    audio.preload = 'none';
+    const btn = h('button.vm-play', { title: 'Play', onclick: () => { if (!audio.src) audio.src = url; audio.paused ? audio.play() : audio.pause(); } }, icon('play'));
+    const track = h('div.vm-wave', { onclick: (e) => {
+      if (!audio.src) audio.src = url;
+      const r = track.getBoundingClientRect();
+      const f = (e.clientX - r.left) / r.width;
+      const go = () => { audio.currentTime = f * (audio.duration || a.dur || 0); audio.play(); };
+      if (audio.readyState >= 1) go(); else audio.addEventListener('loadedmetadata', go, { once: true });
+    } }, bars);
+    let speed = 1;
+    const rate = h('button.vm-rate', { onclick: () => { speed = speed === 1 ? 1.5 : speed === 1.5 ? 2 : 1; audio.playbackRate = speed; rate.textContent = speed + '×'; } }, '1×');
+    audio.addEventListener('play', () => { clear(btn); btn.append(icon('pause')); });
+    audio.addEventListener('pause', () => { clear(btn); btn.append(icon('play')); });
+    audio.addEventListener('timeupdate', () => {
+      const d = audio.duration && isFinite(audio.duration) ? audio.duration : (a.dur || 1);
+      const f = audio.currentTime / d;
+      bars.forEach((b, i) => b.classList.toggle('played', i / bars.length < f));
+      time.textContent = fmt(audio.paused && !audio.currentTime ? (a.dur || 0) : audio.currentTime);
+    });
+    audio.addEventListener('ended', () => { bars.forEach(b => b.classList.remove('played')); time.textContent = fmt(a.dur || 0); });
+    return h('div.voice-msg', null, btn, track, time, rate);
+  }
+
+  function embedsEl(m) {
+    const box = h('div.embeds');
+    for (const e of m.embeds) {
+      if (e.type === 'image') {
+        box.append(h('div.att-media.embed-image', { onclick: () => lightbox(e.image, 'image') }, h('img', { src: e.image, loading: 'lazy', alt: '', onload: () => keepPinned() })));
+        continue;
+      }
+      const card = h('div.embed' + (e.large || e.type === 'youtube' ? '.large' : ''), { style: { '--bar': e.color || 'var(--line-strong)' } });
+      const text = h('div.embed-text');
+      if (e.site) text.append(h('div.embed-site', null, e.site));
+      if (e.title) text.append(h('a.embed-title', { href: e.url, target: '_blank', rel: 'noopener noreferrer nofollow' }, e.title));
+      if (e.desc && e.type !== 'youtube') text.append(h('div.embed-desc', null, e.desc));
+      card.append(text);
+      if (e.type === 'youtube') {
+        const th = h('div.embed-yt', { onclick: () => th.replaceWith(h('iframe.embed-frame', { src: `https://www.youtube-nocookie.com/embed/${e.vid}?autoplay=1`, allow: 'autoplay; encrypted-media; picture-in-picture; fullscreen', allowFullscreen: true, referrerpolicy: 'strict-origin-when-cross-origin' })) },
+          e.image ? h('img', { src: e.image, loading: 'lazy', alt: '', onload: () => keepPinned() }) : null, h('span.play', null, icon('play')));
+        card.append(th);
+      } else if (e.image) {
+        card.append(h('img.embed-img', { src: e.image, loading: 'lazy', alt: '', onclick: () => lightbox(e.image, 'image'), onload: () => keepPinned() }));
+      }
+      box.append(card);
+    }
+    return box;
+  }
+
+  function fwdEl(m) {
+    const f = m.fwd;
+    const body = h('div.body');
+    if (f.body) { body.innerHTML = render(f.body); wireBody(body); }
+    const known = S.channels.get(f.ch);
+    return h('div.fwd', null,
+      h('div.fwd-label', null, icon('forward', 'sm'), 'Forwarded'),
+      f.body ? body : null,
+      f.att && f.att.length ? attsEl(f.att, { flags: f.flags || 0 }) : null,
+      f.poll ? h('div.poll.no-anim', null, h('div.poll-q', null, f.poll.q), h('div.poll-sub', null, 'Poll'),
+        h('div.poll-opts', null, f.poll.a.map(a => h('div.poll-opt', null, a.emoji ? h('span.pe', null, emojiGlyph(a.emoji)) : null, h('span.pt', null, a.text))))) : null,
+      h('div.fwd-src', null, known ? h('a', { onclick: () => jumpTo({ id: f.id, ch: f.ch }) }, placeLabel(f.ch)) : null, known ? ' · ' : '', stampOf(f.at)));
+  }
+
+  function threadChip(t) {
+    return h('button.thread-chip', { onclick: () => { const c = S.channels.get(t.id); if (c) navigate(`/s/${c.sid}/${c.id}`); } },
+      icon('thread', 'sm'), h('b', null, t.name),
+      h('span', null, t.count === 1 ? '1 message' : `${t.count} messages`),
+      t.last && t.count ? h('span.dim', null, relTime(idTime(t.last))) : null);
+  }
+
+  function pollEl(m) {
+    const p = m.poll;
+    const ended = Date.now() > p.end;
+    const voters = new Set(Object.values(p.votes || {}).flat());
+    const mine = new Set(Object.entries(p.votes || {}).filter(([, us]) => us.includes(S.me.id)).map(([a]) => +a));
+    const show = ended || mine.size > 0;
+    const sel = new Set(mine);
+    const max = Math.max(0, ...Object.values(p.votes || {}).map(v => v.length));
+    const total = voters.size;
+    const vote = async (list) => { try { await api('PUT', `/messages/${m.id}/votes`, { a: list }); } catch (x) { toast(x.message, true); } };
+    const submit = h('button.btn.small.primary', { style: { display: 'none' }, onclick: () => vote([...sel]) }, 'Vote');
+    const opts = h('div.poll-opts');
+    p.a.forEach((a, i) => {
+      const n = (p.votes[i] || []).length;
+      const pct = total ? Math.round(n / total * 100) : 0;
+      const b = h('button.poll-opt' + (mine.has(i) ? '.voted' : '') + (show ? '.show' : '') + (ended && n && n === max ? '.won' : ''), {
+        disabled: ended,
+        style: { '--pct': (show ? pct : 0) + '%' },
+        title: n ? (p.votes[i] || []).slice(0, 10).map(displayName).join(', ') : '',
+        onclick: () => {
+          if (!p.multi) { vote(mine.has(i) ? [] : [i]); return; }
+          sel.has(i) ? sel.delete(i) : sel.add(i);
+          b.classList.toggle('sel', sel.has(i));
+          submit.style.display = [...sel].sort().join() === [...mine].sort().join() ? 'none' : '';
+        },
+      }, h('span.fill'), a.emoji ? h('span.pe', null, emojiGlyph(a.emoji)) : null, h('span.pt', null, a.text),
+        show ? h('span.pn', null, `${pct}%`) : h('span.radio-dot' + (p.multi ? '.sq' : '')));
+      opts.append(b);
+    });
+    return h('div.poll', null,
+      h('div.poll-q', null, p.q),
+      h('div.poll-sub', null, ended ? 'Final results' : p.multi ? 'Pick one or more' : 'Pick one'),
+      opts,
+      h('div.poll-foot', null,
+        h('span', null, `${total} ${total === 1 ? 'vote' : 'votes'} · ${ended ? 'Poll closed' : untilText(p.end)}`),
+        h('span.grow'),
+        !ended && mine.size ? h('button.btn.link.small', { onclick: () => vote([]) }, 'Remove vote') : null,
+        submit));
+  }
+
   function reactsEl(m) {
     const box = h('div.reacts');
     for (const r of m.reactions) {
-      const mine = r.users.includes(S.me.id);
+      const mineR = r.users.includes(S.me.id);
+      const sup = (r.supers || []).length;
       const names = r.users.slice(0, 6).map(displayName).join(', ') + (r.users.length > 6 ? ` and ${r.users.length - 6} more` : '');
-      box.append(h('button.react' + (mine ? '.mine' : ''), { dataset: { e: r.e, n: r.users.length }, title: `${names} reacted with ${r.e.startsWith('<') ? r.e.split(':')[1] : r.e}`, onclick: () => react(m, r.e) }, emojiGlyph(r.e), h('span.n', null, r.users.length)));
+      box.append(h('button.react' + (mineR ? '.mine' : '') + (sup ? '.super' : ''), { dataset: { e: r.e, n: r.users.length, s: sup }, title: `${names} reacted with ${r.e.startsWith('<') ? r.e.split(':')[1] : r.e}`, onclick: () => react(m, r.e, false, mineR ? false : true) },
+        emojiGlyph(r.e), h('span.n', null, r.users.length)));
     }
     const add = h('button.react.add', { title: 'Add reaction', onclick: () => openPicker(add, { emojiOnly: true, place: 'top-start', onEmoji: (v) => react(m, v) }) }, icon('smile', 'sm'));
     box.append(add);
@@ -180,29 +377,60 @@ export function chatView(chId, opts = {}) {
   }
 
   function toolsEl(m, mine) {
-    const owner = server && server.owner === S.me.id;
     const quick = (recentEmoji().length ? recentEmoji() : ['👍', '😂', '🔥']).filter(v => !v.startsWith('<')).slice(0, 3);
     const tools = h('div.msg-tools');
     for (const q of quick) tools.append(h('button.quick', { title: 'React ' + q, onclick: () => react(m, q) }, q));
     const addBtn = h('button', { title: 'Add reaction', onclick: () => openPicker(addBtn, { emojiOnly: true, place: 'left-start', onEmoji: (v) => react(m, v) }) }, icon('smile', 'sm'));
     tools.append(addBtn);
     tools.append(h('button', { title: 'Reply', onclick: () => comp.setReply(m) }, icon('reply', 'sm')));
-    if (mine && m.kind === 'msg') tools.append(h('button', { title: 'Edit', onclick: () => startEdit(m) }, icon('edit', 'sm')));
-    const more = h('button', {
-      title: 'More', onclick: () => menu(more, [
-        { label: 'Reply', icon: 'reply', run: () => comp.setReply(m) },
-        m.body ? { label: 'Copy text', icon: 'copy', run: () => copyText(decode(m.body)) } : null,
-        mine ? { label: 'Edit message', icon: 'edit', run: () => startEdit(m) } : null,
-        (mine || owner) ? '-' : null,
-        (mine || owner) ? { label: 'Delete message', icon: 'trash', danger: true, run: () => del(m) } : null,
-      ], { place: 'left-start' }),
-    }, h('span', { style: { fontWeight: 800, letterSpacing: '1px' } }, '···'));
+    if (mine && m.kind === 'msg' && !m.poll && !(m.flags & F_VOICE)) tools.append(h('button', { title: 'Edit', onclick: () => startEdit(m) }, icon('edit', 'sm')));
+    else if (server && ch.kind === 'text') tools.append(h('button', { title: 'Create thread', onclick: () => makeThread(m) }, icon('thread', 'sm')));
+    const more = h('button', { title: 'More', onclick: () => fullMenu(more, m, mine, 'left-start') }, icon('dots', 'sm'));
     tools.append(more);
     return tools;
   }
 
-  async function react(m, e) {
-    try { await api('PUT', `/messages/${m.id}/reactions`, { emoji: e }); } catch (x) { toast(x.message, true); }
+  function fullMenu(anchor, m, mine, place) {
+    const canDel = mine || (server && server.owner === S.me.id);
+    const saved = S.saved.has(m.id);
+    const base = location.origin + (ch.sid ? `/s/${ch.sid}/${chId}/${m.id}` : `/dm/${chId}/${m.id}`);
+    const items = [
+      { label: 'Add reaction', icon: 'smile', run: () => openPicker(anchor.getBoundingClientRect ? anchor : nodes.get(m.id), { emojiOnly: true, place: 'left-start', onEmoji: (v) => react(m, v) }) },
+      { label: 'Super reaction', icon: 'sparkle', run: () => openPicker(nodes.get(m.id) || anchor, { emojiOnly: true, place: 'left-start', onEmoji: (v) => react(m, v, true) }) },
+      mine && m.kind === 'msg' && !m.poll && !(m.flags & F_VOICE) ? { label: 'Edit message', icon: 'edit', run: () => startEdit(m) } : null,
+      { label: 'Reply', icon: 'reply', run: () => comp.setReply(m) },
+      { label: 'Forward', icon: 'forward', run: () => forwardModal(m) },
+      server && ch.kind === 'text' ? { label: m.thread ? 'Open thread' : 'Create thread', icon: 'thread', run: () => makeThread(m) } : null,
+      '-',
+      canManage ? { label: m.pinned ? 'Unpin message' : 'Pin message', icon: 'pin', run: () => api(m.pinned ? 'DELETE' : 'PUT', `/messages/${m.id}/pin`).catch(x => toast(x.message, true)) } : null,
+      { label: saved ? 'Remove from saved' : 'Save message', icon: 'bookmark', run: () => api(saved ? 'DELETE' : 'PUT', `/messages/${m.id}/save`, saved ? undefined : {}).then(() => toast(saved ? 'Removed' : 'Saved')).catch(x => toast(x.message, true)) },
+      { label: 'Remind me', icon: 'clock', run: () => remindMenu(nodes.get(m.id) || anchor, m) },
+      { label: 'Mark unread', icon: 'unread', run: () => api('POST', `/messages/${m.id}/unread`).catch(x => toast(x.message, true)) },
+      '-',
+      m.body ? { label: 'Copy text', icon: 'copy', run: () => copyText(decode(m.body)) } : null,
+      { label: 'Copy message link', icon: 'link', run: () => copyText(base) },
+      devMode() ? { label: 'Copy message ID', icon: 'hashId', run: () => copyText(m.id) } : null,
+      m.embeds && m.embeds.length && (mine || canManage) ? { label: 'Remove embeds', icon: 'x', run: () => api('DELETE', `/messages/${m.id}/embeds`) } : null,
+      m.poll && mine && Date.now() < m.poll.end ? { label: 'End poll now', icon: 'poll', run: () => api('POST', `/messages/${m.id}/endpoll`) } : null,
+      canDel ? '-' : null,
+      canDel ? { label: 'Delete message', icon: 'trash', danger: true, run: () => del(m) } : null,
+    ];
+    menu(anchor, items, { place });
+  }
+
+  async function makeThread(m) {
+    try {
+      const t = await api('POST', `/messages/${m.id}/thread`, {});
+      if (!S.channels.has(t.id)) { const s = S.servers.get(t.sid); if (s) { s.channels.push(t); S.channels.set(t.id, t); } }
+      navigate(`/s/${t.sid}/${t.id}`);
+    } catch (x) { toast(x.message, true); }
+  }
+
+  async function react(m, e, sup, onOff) {
+    const body = { emoji: e, super: !!sup };
+    if (sup) body.on = true;
+    else if (onOff !== undefined) body.on = onOff;
+    try { await api('PUT', `/messages/${m.id}/reactions`, body); } catch (x) { toast(x.message, true); }
   }
   async function del(m, skipConfirm) {
     const go = async () => { await api('DELETE', `/messages/${m.id}`); };
@@ -230,7 +458,7 @@ export function chatView(chId, opts = {}) {
     });
     const grow = () => { ta.style.height = 'auto'; ta.style.height = ta.scrollHeight + 'px'; };
     ta.addEventListener('input', grow);
-    const box = h('div.edit-box', null, ta, h('div.hint', null, h('a', { onclick: done }, 'Cancel'), ' · ', h('a', { onclick: save }, 'Save')));
+    const box = h('div.edit-box', null, ta, h('div.hint', null, 'Escape to ', h('a', { onclick: done }, 'cancel'), ' · Enter to ', h('a', { onclick: save }, 'save')));
     body.replaceWith(box);
     body.style.display = '';
     el.classList.add('editing');
@@ -241,38 +469,100 @@ export function chatView(chId, opts = {}) {
 
   function flashTo(id) {
     const el = nodes.get(id);
-    if (!el) { toast('Scroll up to find it'); return; }
+    if (!el) { loadAround(id); return; }
     el.scrollIntoView({ block: 'center', behavior: 'smooth' });
     el.classList.remove('flash'); void el.offsetWidth; el.classList.add('flash');
   }
 
-  let pinned = true;
-  function keepPinned() { if (pinned) scroller.scrollTop = scroller.scrollHeight; }
+  // ---------- read receipts ----------
+  function placeSeen() {
+    inner.querySelectorAll('.seen').forEach(e => e.remove());
+    if (!isDm || pref('receipts') === 'off') return;
+    const rc = S.receipts[chId] || {};
+    const c = cache();
+    if (!c || !c.loaded) return;
+    const groups = new Map();
+    for (const [uid, last] of Object.entries(rc)) {
+      if (uid === S.me.id || !dm.users.includes(uid)) continue;
+      let target = null;
+      for (let i = c.list.length - 1; i >= 0; i--) { const mm = c.list[i]; if (mm.id && mm.id <= last && mm.author !== uid) { target = mm; break; } }
+      if (!target) continue;
+      if (!dm.group && target.author !== S.me.id) continue;
+      if (!groups.has(target.id)) groups.set(target.id, []);
+      groups.get(target.id).push(uid);
+    }
+    for (const [mid, uids] of groups) {
+      const el = nodes.get(mid);
+      if (!el) continue;
+      el.after(h('div.seen', { title: 'Seen by ' + uids.map(displayName).join(', ') }, dm.group ? uids.slice(0, 8).map(u => avatar(u, 16)) : h('span', null, 'Seen')));
+    }
+  }
+
+  // ---------- unread bar ----------
+  function syncUnreadBar() {
+    const line = inner.querySelector('.new-line');
+    if (!unreadFrom || !line) { unreadBar.classList.remove('show'); return; }
+    const c = cache();
+    const n = c.list.filter(m => m.id >= unreadFrom && m.author !== S.me.id).length;
+    unreadBar.querySelector('.ub-text').textContent = `${n}${c.more && n >= c.list.length - 1 ? '+' : ''} new message${n === 1 ? '' : 's'} since ${timeOf(idTime(unreadFrom))}`;
+    const above = line.offsetTop < scroller.scrollTop;
+    unreadBar.classList.toggle('show', above);
+  }
+
+  let pinnedBottom = true;
+  function keepPinned() { if (pinnedBottom) scroller.scrollTop = scroller.scrollHeight; }
 
   // ---------- data ----------
+  const mergeUsers = (u) => { for (const [k, v] of Object.entries(u || {})) if (!S.users[k]) S.users[k] = v; };
   async function load() {
     let c = cache();
-    if (c && c.loaded && !c.stale) { computeUnread(); rebuild(); scrollBottom(); markRead(); return; }
+    if (opts.focus) { const f = opts.focus; opts.focus = null; if (c && c.loaded && !c.stale && c.list.some(m => m.id === f)) { computeUnread(); rebuild(); flashTo(f); return; } return loadAround(f); }
+    if (c && c.loaded && !c.stale && !c.detached) { computeUnread(); rebuild(); scrollBottom(); markRead(); return; }
     if (!c) { c = { list: [], more: true, loaded: false }; S.msgs.set(chId, c); }
     rebuild();
     try {
       const r = await api('GET', `/channels/${chId}/messages?limit=50`);
-      Object.assign(S.users, Object.fromEntries(Object.entries(r.users).filter(([k]) => !S.users[k])));
-      c.list = r.messages; c.more = r.more; c.loaded = true; c.stale = false;
+      mergeUsers(r.users);
+      c.list = r.messages; c.more = r.more; c.loaded = true; c.stale = false; c.detached = false;
       computeUnread();
       rebuild();
-      scrollBottom();
+      const line = inner.querySelector('.new-line');
+      if (line && line.offsetTop < scroller.scrollHeight - scroller.clientHeight) { line.scrollIntoView({ block: 'center' }); pinnedBottom = false; }
+      else scrollBottom();
       markRead();
     } catch (x) {
       clear(inner);
       inner.append(h('div.loading-older', null, x.message));
     }
   }
+  async function loadAround(id) {
+    let c = cache();
+    if (!c) { c = { list: [], more: true, loaded: false }; S.msgs.set(chId, c); }
+    try {
+      const r = await api('GET', `/channels/${chId}/messages?around=${id}&limit=50`);
+      mergeUsers(r.users);
+      c.list = r.messages; c.more = r.more; c.loaded = true; c.stale = false; c.detached = r.newer;
+      computeUnread();
+      rebuild();
+      pinnedBottom = false;
+      const el = nodes.get(id);
+      if (el) { el.scrollIntoView({ block: 'center' }); el.classList.add('flash'); }
+      else toast('That message is gone');
+      if (c.detached) { jump.querySelector('.jl').textContent = 'You\'re viewing older messages'; jump.classList.add('show'); }
+    } catch (x) { toast(x.message, true); }
+  }
+  function toPresent() {
+    const c = cache();
+    if (c) { c.stale = true; c.detached = false; }
+    jump.querySelector('.jl').textContent = 'New messages below';
+    pinnedBottom = true;
+    load();
+  }
   function computeUnread() {
     const read = S.reads[chId] || '';
     const c = cache();
-    const first = c.list.find(m => m.id > read && m.author !== S.me.id);
-    unreadFrom = read && first && first !== c.list[0] ? first.id : null;
+    const first = c.list.find(m => m.id > read && m.author !== S.me.id && !(m.kind !== 'msg' && !SYS[m.kind]));
+    unreadFrom = read && first && (first !== c.list[0] || S.holdRead.has(chId)) ? first.id : null;
   }
   async function loadOlder() {
     const c = cache();
@@ -280,17 +570,35 @@ export function chatView(chId, opts = {}) {
     loadingOlder = true;
     try {
       const r = await api('GET', `/channels/${chId}/messages?before=${c.list[0].id}&limit=50`);
-      Object.assign(S.users, Object.fromEntries(Object.entries(r.users).filter(([k]) => !S.users[k])));
+      mergeUsers(r.users);
       c.list = [...r.messages, ...c.list];
       c.more = r.more;
       rebuild(true);
     } catch {}
     loadingOlder = false;
   }
+  async function loadNewer() {
+    const c = cache();
+    if (!c || !c.detached || loadingNewer || !c.list.length) return;
+    loadingNewer = true;
+    try {
+      const r = await api('GET', `/channels/${chId}/messages?after=${c.list[c.list.length - 1].id}&limit=50`);
+      mergeUsers(r.users);
+      const top = scroller.scrollTop;
+      c.list = [...c.list, ...r.messages.filter(m => !c.list.some(x => x.id === m.id))];
+      c.detached = r.newer;
+      rebuild();
+      scroller.scrollTop = top;
+      if (!c.detached) { jump.classList.remove('show'); jump.querySelector('.jl').textContent = 'New messages below'; }
+    } catch {}
+    loadingNewer = false;
+  }
 
-  const markRead = debounce(() => {
+  const markRead = debounce((force) => {
     const c = S.channels.get(chId);
-    if (!c || !c.last || document.hidden || !atBottom()) return;
+    if (!c || !c.last || document.hidden || (!atBottom() && !force)) return;
+    if (S.holdRead.has(chId) && !force) return;
+    if (cache() && cache().detached) return;
     if ((S.reads[chId] || '') >= c.last && !S.dmUnread[chId] && !S.mentions[chId]) return;
     S.reads[chId] = c.last;
     delete S.dmUnread[chId];
@@ -300,21 +608,27 @@ export function chatView(chId, opts = {}) {
   }, 400);
 
   scroller.addEventListener('scroll', () => {
-    pinned = atBottom();
-    if (pinned) { jump.classList.remove('show'); markRead(); }
+    pinnedBottom = atBottom();
+    if (pinnedBottom) { if (!(cache() && cache().detached)) jump.classList.remove('show'); markRead(); }
     if (scroller.scrollTop < 300) loadOlder();
+    if (scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 300) loadNewer();
+    syncUnreadBar();
   }, { passive: true });
   new ResizeObserver(() => keepPinned()).observe(scroller);
   new ResizeObserver(() => keepPinned()).observe(inner);
   const onFocus = () => markRead();
   window.addEventListener('focus', onFocus);
   document.addEventListener('visibilitychange', onFocus);
+  const tsTimer = setInterval(() => {
+    inner.querySelectorAll('.ts[data-st="R"]').forEach(el => { el.textContent = stamp(+el.dataset.ts, 'R'); });
+  }, 30000);
 
   // ---------- live events ----------
   subs.push(on('msg', ({ msg, nonce }) => {
     if (msg.ch !== chId) return;
     const c = cache();
     if (!c || !c.loaded) return;
+    if (c.detached) { if (msg.author !== S.me.id) jump.classList.add('show'); return; }
     const wasBottom = atBottom() || msg.author === S.me.id;
     if (nonce && nodes.has(nonce)) {
       const old = nodes.get(nonce);
@@ -330,6 +644,7 @@ export function chatView(chId, opts = {}) {
       const n = nodes.get(msg.id);
       if (n) n.classList.add('enter');
     }
+    placeSeen();
     if (wasBottom) { scrollBottom(); markRead(); }
     else if (msg.author !== S.me.id) jump.classList.add('show');
   }));
@@ -337,29 +652,40 @@ export function chatView(chId, opts = {}) {
     if (m.ch !== chId) return;
     const old = nodes.get(m.id);
     if (!old || old.classList.contains('editing')) return;
-    const el = msgEl(m, !old.classList.contains('head'));
+    const el = msgEl(m, !old.classList.contains('head') && !old.classList.contains('sys-msg'));
     const before = {};
-    old.querySelectorAll('.react[data-e]').forEach(r => { before[r.dataset.e] = +r.dataset.n; });
+    old.querySelectorAll('.react[data-e]').forEach(r => { before[r.dataset.e] = [+r.dataset.n, +r.dataset.s]; });
     el.querySelectorAll('.react[data-e]').forEach(r => {
       const was = before[r.dataset.e];
       if (was === undefined) r.classList.add('pop-in');
-      else if (was !== +r.dataset.n) r.classList.add('bump');
+      else if (was[0] !== +r.dataset.n) r.classList.add('bump');
+      if (+r.dataset.s > (was ? was[1] : 0)) r.classList.add('burst');
     });
+    const oldPoll = old.querySelector('.poll'), newPoll = el.querySelector('.poll');
+    if (oldPoll && newPoll) newPoll.classList.add('no-anim');
+    if (old.classList.contains('tools-open')) el.classList.add('tools-open');
     old.replaceWith(el);
     nodes.set(m.id, el);
+    keepPinned();
   }));
   subs.push(on('msg.gone', (m) => { if (m.ch === chId) rebuild(true); }));
   subs.push(on('users', () => rebuild(true)));
-  subs.push(on('emojis', () => {}));
   subs.push(on('ready', () => { if (cache() && cache().stale) load(); }));
+  subs.push(on('receipt', (c) => { if (c === chId) placeSeen(); }));
+  subs.push(on('marked', (c) => { if (c === chId) { computeUnread(); rebuild(true); syncUnreadBar(); } }));
+  subs.push(on('dm', (id) => { if (id === chId) comp.refresh(); }));
+  subs.push(on('rel', () => { if (isDm) comp.refresh(); }));
 
   load();
   return {
     el: root,
     focus: () => comp.focus(),
+    jumpTo: (id) => flashTo(id),
     destroy() {
       subs.forEach(u => u());
       comp.destroy();
+      clearInterval(tsTimer);
+      S.holdRead.delete(chId);
       window.removeEventListener('focus', onFocus);
       document.removeEventListener('visibilitychange', onFocus);
     },
@@ -368,37 +694,47 @@ export function chatView(chId, opts = {}) {
 
   // ---------- composer ----------
   function composer() {
-    const ta = h('textarea', { rows: 1, placeholder: isDm ? `Message @${displayName(other)}` : `Message #${ch.name}`, enterKeyHint: 'send', spellcheck: true });
+    const ta = h('textarea', { rows: 1, placeholder: `Message ${label}`, enterKeyHint: 'send', spellcheck: true });
     ta.value = drafts.get(chId) || '';
     const ctxBar = h('div', { style: { display: 'none' } });
     const tray = h('div.tray', { style: { display: 'none' } });
     const typingEl = h('div.typing');
-    let reply = null;
-    let files = []; // {file, id?, progress, el, failed}
-    let ac = null;  // autocomplete state
+    let reply = null, replyPing = true;
+    let files = [];
+    let ac = null;
     let lastTyping = 0;
+    let recorder = null;
 
-    const grow = () => { ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight, innerHeight * 0.4) + 'px'; };
+    const grow = () => { ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight, innerHeight * 0.4) + 'px'; syncEmpty(); };
     const setReply = (m) => {
       reply = m;
+      replyPing = true;
       clear(ctxBar);
       if (!m) { ctxBar.style.display = 'none'; return; }
       ctxBar.className = 'compose-ctx';
       ctxBar.style.display = 'flex';
-      ctxBar.append(h('span.grow', null, 'Replying to ', h('b', null, displayName(m.author))), h('button', { title: 'Cancel reply', onclick: () => setReply(null) }, icon('x', 'sm')));
+      const pingBtn = h('button.ping-toggle.on', { title: 'Mention them in the reply', onclick: () => { replyPing = !replyPing; pingBtn.classList.toggle('on', replyPing); pingBtn.lastChild.textContent = replyPing ? 'ON' : 'OFF'; } }, '@', h('span', null, 'ON'));
+      ctxBar.append(h('span.grow', null, 'Replying to ', h('b', null, displayName(m.author))),
+        m.author !== S.me.id ? pingBtn : null,
+        h('button', { title: 'Cancel reply', onclick: () => setReply(null) }, icon('x', 'sm')));
       ta.focus();
     };
     const addFiles = (list) => {
       for (const f of list) {
         if (files.length >= 10) { toast('Up to 10 files per message', true); break; }
         if (f.size > 8 * 1024 * 1024) { toast(`${f.name} is over the 8 MB limit`, true); continue; }
-        const entry = { file: f, id: null, failed: false };
+        const entry = { file: f, id: null, failed: false, spoiler: /^SPOILER_/.test(f.name), alt: '' };
         const thumb = h('div.thumb');
         if (f.type.startsWith('image/')) thumb.style.backgroundImage = `url(${URL.createObjectURL(f)})`;
         else thumb.append(icon('file'));
         const bar = h('i');
-        entry.el = h('div.tray-item', null, thumb, h('div.bar', null, bar), h('div.nm', null, f.name),
-          h('button.rm', { title: 'Remove', onclick: () => { files = files.filter(x => x !== entry); entry.el.remove(); if (!files.length) tray.style.display = 'none'; } }, icon('x', 'sm')));
+        const flags = h('div.tray-flags');
+        const drawFlags = () => { clear(flags); if (entry.spoiler) flags.append(h('span', null, 'SPOILER')); if (entry.alt) flags.append(h('span', null, 'ALT')); thumb.classList.toggle('blur', entry.spoiler); };
+        entry.el = h('div.tray-item.enter', null, thumb, flags, h('div.bar', null, bar), h('div.nm', null, f.name),
+          h('div.tray-acts', null,
+            h('button', { title: 'Options', onclick: () => attachmentModal(entry, drawFlags) }, icon('edit', 'sm')),
+            h('button', { title: 'Remove', onclick: () => { files = files.filter(x => x !== entry); entry.el.classList.add('out'); setTimeout(() => entry.el.remove(), 150); if (!files.length) tray.style.display = 'none'; syncEmpty(); } }, icon('x', 'sm'))));
+        drawFlags();
         tray.append(entry.el);
         files.push(entry);
         entry.promise = upload(f, (p) => { bar.style.width = (p * 100) + '%'; })
@@ -406,18 +742,28 @@ export function chatView(chId, opts = {}) {
           .catch(x => { entry.failed = true; toast(x.message, true); entry.el.remove(); files = files.filter(y => y !== entry); if (!files.length) tray.style.display = 'none'; });
       }
       tray.style.display = files.length ? 'flex' : 'none';
+      syncEmpty();
       ta.focus();
     };
 
     async function send(extra = {}) {
-      const text = ta.value.trim();
+      let text = ta.value.trim();
       if (!text && !files.length && !extra.gif) return;
-      if (/^\/shrug\b/.test(text)) ta.value = text.replace(/^\/shrug/, '') + ' ¯\\\\\\_(ツ)\\_/¯';
-      if (/^\/tableflip\b/.test(text)) ta.value = text.replace(/^\/tableflip/, '') + ' (╯°□°)╯︵ ┻━┻';
-      const body = encode(ta.value.trim(), server && server.id);
+      let sendOpts = {};
+      if (text.startsWith('/') && COMMANDS.some(c => text.slice(1).split(/\s/)[0].toLowerCase() === c.name)) {
+        let r;
+        try { r = await runCommand(text, { chId, encode: (t) => encode(t, server && server.id), openGifs: (q) => openPicker(gifBtn, { tab: 'gif', query: q, onEmoji: insertEmoji, onGif: (g) => send({ gif: g }) }) }); }
+        catch (x) { toast(x.message, true); return; }
+        if (!r) { ta.value = ''; drafts.delete(chId); grow(); closeAc(); return; }
+        if (r.keep) { ta.value = r.body + ' '; grow(); return; }
+        text = r.body;
+        sendOpts = r.opts || {};
+        if (!text && !files.length) return;
+      }
+      const body = encode(text, server && server.id);
       const pend = files.slice();
       const nonce = 'n' + Math.random().toString(36).slice(2);
-      const replyTo = reply;
+      const replyTo = reply, ping = replyPing;
       ta.value = '';
       lastTyping = 0;
       drafts.delete(chId);
@@ -426,22 +772,22 @@ export function chatView(chId, opts = {}) {
       files = [];
       clear(tray); tray.style.display = 'none';
       closeAc();
-      // optimistic row (text only; attachments show once uploaded)
+      S.holdRead.delete(chId);
       const c = cache();
-      const temp = { nonce, id: '', ch: chId, author: S.me.id, body, kind: 'msg', att: [], reactions: [], reply: replyTo ? { id: replyTo.id, author: replyTo.author, body: replyTo.body } : null };
-      if (c && c.loaded && (body || extra.gif)) {
+      const temp = { nonce, id: '', ch: chId, author: S.me.id, body, kind: 'msg', att: [], reactions: [], flags: sendOpts.silent ? F_SILENT : 0, reply: replyTo ? { id: replyTo.id, author: replyTo.author, body: replyTo.body } : null };
+      if (c && c.loaded && !c.detached && (body || extra.gif)) {
         if (extra.gif) temp.att = [{ type: 'gif', ...extra.gif }];
         c.list.push(temp);
         appendNode(temp, c.list[c.list.length - 2]);
         const tn = nodes.get(nonce);
         if (tn) tn.classList.add('enter');
         scrollBottom();
-      }
+      } else if (c && c.detached) toPresent();
       try {
         await Promise.all(pend.map(p => p.promise));
-        const ids = pend.filter(p => p.id).map(p => p.id);
-        if (!body && !ids.length && !extra.gif) return;
-        await api('POST', `/channels/${chId}/messages`, { body, files: ids, gif: extra.gif, reply: replyTo && replyTo.id, nonce });
+        const fl = pend.filter(p => p.id).map(p => ({ id: p.id, spoiler: p.spoiler || undefined, alt: p.alt || undefined }));
+        if (!body && !fl.length && !extra.gif) return;
+        await api('POST', `/channels/${chId}/messages`, { body, files: fl, gif: extra.gif, reply: replyTo && replyTo.id, noping: replyTo && !ping, silent: sendOpts.silent, nonce });
       } catch (x) {
         toast(x.message, true);
         if (c) c.list = c.list.filter(m => m !== temp);
@@ -455,11 +801,11 @@ export function chatView(chId, opts = {}) {
     // typing indicator
     const renderTyping = () => {
       const m = S.typing.get(chId);
-      const who = m ? [...m.keys()].filter(u => u !== S.me.id) : [];
-      typingEl.classList.toggle('show', who.length > 0);
-      if (!who.length) return;
+      const whoT = m ? [...m.keys()].filter(u => u !== S.me.id) : [];
+      typingEl.classList.toggle('show', whoT.length > 0);
+      if (!whoT.length) return;
       clear(typingEl);
-      const names = who.map(displayName);
+      const names = whoT.map(displayName);
       const text = names.length === 1 ? [h('b', null, names[0]), ' is typing']
         : names.length === 2 ? [h('b', null, names[0]), ' and ', h('b', null, names[1]), ' are typing']
         : names.length === 3 ? [h('b', null, names[0]), ', ', h('b', null, names[1]), ' and ', h('b', null, names[2]), ' are typing'] : ['Several people are typing'];
@@ -468,14 +814,22 @@ export function chatView(chId, opts = {}) {
     const unsubTyping = on('typing', (c) => { if (c === chId) renderTyping(); });
     renderTyping();
 
-    // ---------- autocomplete ----------
+    // ---------- autocomplete: :emoji: @member #channel /command ----------
     const acBox = h('div.ac.scroll', { style: { display: 'none' } });
     function closeAc() { ac = null; acBox.style.display = 'none'; }
     function checkAc() {
       const pos = ta.selectionStart;
       const before = ta.value.slice(0, pos);
-      const m = /(^|\s)([:@])([\w.+-]{0,32})$/.exec(before);
-      if (!m || (m[2] === ':' && m[3].length < 2)) return closeAc();
+      const cmd = /^\/(\w*)$/.exec(before);
+      if (cmd) {
+        const q = cmd[1].toLowerCase();
+        const items = COMMANDS.filter(c => c.name.startsWith(q)).map(c => ({ glyph: icon('slash', 'sm'), label: '/' + c.name + (c.arg ? ` ` : ''), dim: c.desc, insert: `/${c.name} `, argHint: c.arg }));
+        if (!items.length) return closeAc();
+        ac = { items, sel: 0, start: 0, end: pos, kind: '/' };
+        return drawAc();
+      }
+      const m = /(^|\s)([:@#])([\w.+-]{0,32})$/.exec(before);
+      if (!m || (m[2] === ':' && m[3].length < 2) || (m[2] === '#' && !server)) return closeAc();
       const q = m[3].toLowerCase();
       let items = [];
       if (m[2] === ':') {
@@ -488,10 +842,14 @@ export function chatView(chId, opts = {}) {
         }
         uni.sort((a, b) => a.score - b.score);
         items = [...custom, ...uni.slice(0, 10 - custom.length)];
+      } else if (m[2] === '#') {
+        items = server.channels.filter(c => c.kind !== 'thread' && c.name.toLowerCase().includes(q)).slice(0, 8)
+          .map(c => ({ glyph: icon(c.kind === 'voice' ? 'voice' : 'hash', 'sm'), label: c.name, dim: c.kind === 'voice' ? 'Voice' : '', insert: `#${c.name} ` }));
       } else {
         const pool = isDm ? dm.users : server.members;
         items = pool.map(user).filter(u => u.name.includes(q) || (u.display || '').toLowerCase().includes(q)).slice(0, 8)
           .map(u => ({ glyph: avatar(u.id, 22), label: u.display, dim: '@' + u.name, insert: `@${u.name} ` }));
+        if (server && server.owner === S.me.id) for (const w of ['everyone', 'here']) if (w.startsWith(q)) items.push({ glyph: icon('at', 'sm'), label: '@' + w, dim: w === 'everyone' ? 'Everyone in the server' : 'Everyone online', insert: `@${w} ` });
       }
       if (!items.length) return closeAc();
       ac = { items, sel: 0, start: pos - m[3].length - 1, end: pos, kind: m[2] };
@@ -500,10 +858,11 @@ export function chatView(chId, opts = {}) {
     function drawAc() {
       clear(acBox);
       acBox.style.display = 'block';
-      acBox.append(h('div.ac-title', null, ac.kind === ':' ? 'Emoji matching ' : 'Members matching ', h('b', null, ta.value.slice(ac.start, ac.end))));
+      const titles = { ':': 'Emoji', '@': 'Members', '#': 'Channels', '/': 'Commands' };
+      acBox.append(h('div.ac-title', null, titles[ac.kind]));
       ac.items.forEach((it, i) => {
         acBox.append(h('div.ac-item' + (i === ac.sel ? '.sel' : ''), { onmousedown: (e) => { e.preventDefault(); ac.sel = i; acceptAc(); } },
-          h('span.glyph', null, it.glyph), h('span', null, it.label), it.dim ? h('span.dim', null, it.dim) : null));
+          h('span.glyph', null, it.glyph), h('span', null, it.label, it.argHint ? h('i.arg', null, it.argHint) : null), it.dim ? h('span.dim', null, it.dim) : null));
       });
     }
     function acceptAc() {
@@ -526,7 +885,7 @@ export function chatView(chId, opts = {}) {
       if (e.key === 'Escape' && reply) { e.preventDefault(); setReply(null); return; }
       if (e.key === 'ArrowUp' && !ta.value) {
         const c = cache();
-        const last = c && [...c.list].reverse().find(m => m.author === S.me.id && m.kind === 'msg' && m.id);
+        const last = c && [...c.list].reverse().find(m => m.author === S.me.id && m.kind === 'msg' && m.id && !m.poll);
         if (last) { e.preventDefault(); startEdit(last); }
       }
     });
@@ -534,7 +893,7 @@ export function chatView(chId, opts = {}) {
       grow();
       drafts.set(chId, ta.value);
       checkAc();
-      if (ta.value && Date.now() - lastTyping > 4000) { lastTyping = Date.now(); socketRef && socketRef.send({ t: 'typing', ch: chId }); }
+      if (ta.value && !ta.value.startsWith('/') && Date.now() - lastTyping > 4000 && localStorage.getItem('suspense.silentTyping') !== '1') { lastTyping = Date.now(); socketRef && socketRef.send({ t: 'typing', ch: chId }); }
     });
     ta.addEventListener('click', checkAc);
     ta.addEventListener('blur', () => setTimeout(closeAc, 120));
@@ -543,9 +902,19 @@ export function chatView(chId, opts = {}) {
       if (fl.length) { e.preventDefault(); addFiles(fl); }
     });
 
-    const attachBtn = h('button.icon-btn', { title: 'Upload a file', onclick: async () => addFiles(await pickFile('', true)) }, icon('clip'));
+    const plusBtn = h('button.icon-btn', { title: 'More', onclick: () => menu(plusBtn, [
+      { label: 'Upload a file', icon: 'upload', run: async () => addFiles(await pickFile('', true)) },
+      { label: 'Create a poll', icon: 'poll', run: () => pollModal(chId) },
+      { label: 'Voice message', icon: 'mic', run: () => startRecording() },
+      '-',
+      { label: 'Schedule this message', icon: 'clock', run: () => { const t = ta.value.trim(); if (!t) { toast('Write something first'); return; } scheduleModal(chId, encode(t, server && server.id), { onDone: () => { ta.value = ''; drafts.delete(chId); grow(); } }); } },
+      { label: 'Send silently', icon: 'bellOff', run: () => { if (!ta.value.trim()) { toast('Write something first'); return; } ta.value = '/silent ' + ta.value; send(); } },
+      { label: 'Scheduled messages', icon: 'calendar', run: () => scheduledList(chId) },
+    ], { place: 'top-start' }) }, icon('plus'));
     const gifBtn = h('button.icon-btn.gif-btn', { title: 'GIFs', onclick: () => openPicker(gifBtn, { tab: 'gif', onEmoji: insertEmoji, onGif: (g) => send({ gif: g }) }) }, h('span', null, 'GIF'));
     const emoBtn = h('button.icon-btn', { title: 'Emoji', onclick: () => openPicker(emoBtn, { tab: 'emoji', onEmoji: insertEmoji, onGif: (g) => send({ gif: g }) }) }, icon('smile'));
+    const micBtn = h('button.icon-btn.mic-btn', { title: 'Voice message', onclick: () => startRecording() }, icon('mic'));
+    const sendBtn = h('button.icon-btn.send-btn', { title: 'Send', onclick: () => send() }, icon('send'));
     function insertEmoji(v) {
       let text = v;
       if (v.startsWith('<')) { const m = /^<a?:(\w+):/.exec(v); text = `:${m[1]}:`; }
@@ -560,14 +929,53 @@ export function chatView(chId, opts = {}) {
       drafts.set(chId, ta.value);
     }
 
-    const box = h('div.compose-box', null, acBox, ctxBar, tray, h('div.compose-bar', null, attachBtn, ta, gifBtn, emoBtn, h('button.icon-btn.send-btn', { title: 'Send', onclick: () => send() }, icon('send'))));
+    const bar = h('div.compose-bar', null, plusBtn, ta, gifBtn, emoBtn, micBtn, sendBtn);
+    function syncEmpty() { bar.classList.toggle('empty', !ta.value.trim() && !files.length); }
+    async function startRecording() {
+      if (recorder) return;
+      recorder = voiceRecorder(async (file, meta) => {
+        stopRecUi();
+        try { await sendVoice(chId, file, meta, reply && reply.id); setReply(null); }
+        catch (x) { toast(x.message, true); }
+      }, () => stopRecUi());
+      bar.classList.add('recording');
+      bar.append(recorder.el);
+      if (!await recorder.begin()) stopRecUi();
+    }
+    function stopRecUi() {
+      if (recorder) recorder.el.remove();
+      recorder = null;
+      bar.classList.remove('recording');
+    }
+
+    const box = h('div.compose-box', null, acBox, ctxBar, tray, bar);
     const el = h('div.composer', null, box, typingEl);
+    const gate = h('div.compose-gate');
+    function refresh() {
+      const d = isDm ? S.dms.get(chId) : null;
+      gate.remove();
+      clear(gate);
+      box.style.display = '';
+      if (d && isRequest(d)) {
+        const o = d.users.find(u => u !== S.me.id);
+        gate.append(h('div', null, h('b', null, displayName(o)), ' wants to message you'),
+          h('div.gate-acts', null,
+            h('button.btn.small.primary', { onclick: () => api('POST', `/dms/${chId}/accept`) }, 'Accept'),
+            h('button.btn.small', { onclick: () => api('POST', `/dms/${chId}/ignore`).then(() => navigate('/')) }, 'Ignore'),
+            h('button.btn.small.danger', { onclick: () => blockUser(o) }, 'Block')));
+      } else if (d && !d.group && S.rel[other] === 'block') {
+        gate.append(h('div', null, 'You blocked this person'), h('div.gate-acts', null, h('button.btn.small', { onclick: () => api('DELETE', '/blocks/' + other) }, 'Unblock')));
+      } else return;
+      box.style.display = 'none';
+      el.prepend(gate);
+    }
+    refresh();
     loadEmoji();
     requestAnimationFrame(grow);
     return {
-      el, setReply, addFiles,
+      el, setReply, addFiles, refresh,
       focus: () => { if (matchMedia('(pointer: fine)').matches) ta.focus(); },
-      destroy: () => unsubTyping(),
+      destroy: () => { unsubTyping(); if (recorder) recorder.stop(false); },
     };
   }
 }

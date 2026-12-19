@@ -68,6 +68,32 @@ const P = {
   send: '<path d="M4 12 20 4l-6 16-3-7z"/><path d="m11 13 9-9"/>',
   arrow: '<path d="M5 12h14M13 6l6 6-6 6"/>',
   door: '<path d="M14 3H6v18h8"/><path d="M14 3l5 2v14l-5 2z"/><path d="M11 12h.01"/>',
+  pin: '<path d="M9 4h6l-1 6 4 3v2h-5v6l-1 1-1-1v-6H6v-2l4-3z"/>',
+  thread: '<path d="M4 5h16v9H11l-4 3v-3H4z"/><path d="M8 9h8"/>',
+  forward: '<path d="m15 14 5-5-5-5"/><path d="M20 9H10a6 6 0 0 0-6 6v5"/>',
+  bookmark: '<path d="M6 3h12v18l-6-4-6 4z"/>',
+  bell: '<path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4z"/><path d="M10 20a2 2 0 0 0 4 0"/>',
+  bellOff: '<path d="M8.5 5.2A6 6 0 0 1 18 11v4M6 11v5l-2 2h14M10 20a2 2 0 0 0 4 0M3 3l18 18"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  inbox: '<path d="M3 13h5l1 3h6l1-3h5"/><path d="M5 5h14l2 8v6H3v-6z"/>',
+  poll: '<path d="M4 20h16M7 16V9M12 16V5M17 16v-4"/>',
+  bolt: '<path d="M13 2 4 14h7l-1 8 9-12h-7z"/>',
+  block: '<circle cx="12" cy="12" r="9"/><path d="m5.6 5.6 12.8 12.8"/>',
+  moon: '<path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5"/>',
+  play: '<path d="M7 4v16l13-8z"/>',
+  pause: '<path d="M7 4h4v16H7zM13 4h4v16h-4z"/>',
+  stop: '<rect x="6" y="6" width="12" height="12" rx="2"/>',
+  eye: '<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12"/><circle cx="12" cy="12" r="3"/>',
+  eyeOff: '<path d="M10.6 5.1A10 10 0 0 1 12 5c6 0 10 7 10 7a17 17 0 0 1-3 3.7M6.6 6.6C3.6 8.4 2 12 2 12s4 7 10 7a9.6 9.6 0 0 0 5.4-1.6M9.9 9.9a3 3 0 0 0 4.2 4.2M3 3l18 18"/>',
+  unread: '<path d="M4 6h10M4 12h16M4 18h16"/><circle cx="19" cy="6" r="2.5"/>',
+  hashId: '<path d="M4 4h16v16H4z"/><path d="M9 8v8M15 8v8M7 11h10M7 14h10" opacity=".9"/>',
+  calendar: '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/>',
+  userPlus: '<circle cx="9" cy="8" r="3.5"/><path d="M3 20a6 6 0 0 1 12 0M19 8v6M16 11h6"/>',
+  lock: '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
+  sparkle: '<path d="M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5 18 18M6 18l2.5-2.5M15.5 8.5 18 6"/>',
+  dots: '<circle cx="5" cy="12" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="19" cy="12" r="1.4"/>',
+  slash: '<path d="M16 4 8 20"/>',
+  home: '<path d="M4 11 12 4l8 7v9H4z"/><path d="M10 20v-5h4v5"/>',
 };
 export function icon(name, cls = '') {
   const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -136,4 +162,20 @@ export async function copyText(s) {
   try { await navigator.clipboard.writeText(s); toast('Copied'); } catch { toast('Couldn\'t copy', true); }
 }
 
+export function relTime(t) {
+  const d = t - Date.now(), a = Math.abs(d);
+  const rtf = new Intl.RelativeTimeFormat(undefined, { numeric: 'auto' });
+  const steps = [[60e3, 1e3, 'second'], [3600e3, 60e3, 'minute'], [864e5, 3600e3, 'hour'], [2592e6, 864e5, 'day'], [31536e6, 2592e6, 'month'], [Infinity, 31536e6, 'year']];
+  for (const [lim, div, unit] of steps) if (a < lim) return rtf.format(Math.round(d / div), unit);
+}
+export function untilText(t) {
+  const a = t - Date.now();
+  if (a <= 0) return 'ended';
+  const m = Math.round(a / 60e3);
+  if (m < 60) return `${m}m left`;
+  const hrs = Math.round(a / 3600e3);
+  if (hrs < 48) return `${hrs}h left`;
+  return `${Math.round(a / 864e5)}d left`;
+}
+export const fullDate = (t) => new Date(t).toLocaleString(undefined, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' });
 export function isMac() { return /Mac|iPhone|iPad/.test(navigator.platform); }

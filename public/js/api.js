@@ -46,7 +46,7 @@ async function imageSize(file) {
 }
 
 // XHR so we get upload progress.
-export async function upload(file, onProgress) {
+export async function upload(file, onProgress, meta) {
   const [w, h] = await imageSize(file);
   return new Promise((resolve, reject) => {
     const x = new XMLHttpRequest();
@@ -55,6 +55,7 @@ export async function upload(file, onProgress) {
     x.setRequestHeader('content-type', file.type || 'application/octet-stream');
     x.setRequestHeader('x-name', encodeURIComponent(file.name || 'file'));
     if (w) { x.setRequestHeader('x-w', w); x.setRequestHeader('x-h', h); }
+    if (meta) x.setRequestHeader('x-meta', encodeURIComponent(JSON.stringify(meta)));
     x.upload.onprogress = (e) => onProgress && e.lengthComputable && onProgress(e.loaded / e.total);
     x.onload = () => {
       let d = null;

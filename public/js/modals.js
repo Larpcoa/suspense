@@ -1,7 +1,7 @@
 // Dialogs: servers, invites, channels, emoji, settings.
 import { h, icon, clear, toast, copyText, initials } from './util.js';
 import { api, upload, fileUrl, emojiUrl, setToken } from './api.js';
-import { S, user, displayName, emit, apply } from './state.js';
+import { S, user, displayName, emit, apply, pref, dmTitle, isRequest } from './state.js';
 import { modal, formModal, confirmModal, avatar, pickFile } from './ui.js';
 import { call, switchMic, switchSpeaker, getMicLevel } from './voice.js';
 
@@ -257,14 +257,14 @@ export function userSettings(start = 'profile') {
     const draw = () => {
       stopTest();
       if (!nav.childElementCount) {
-        for (const [k, label] of [['profile', 'Profile'], ['voice', 'Voice & video'], ['look', 'Appearance'], ['account', 'Account']]) {
+        for (const [k, label] of [['profile', 'Profile'], ['account', 'Account'], ['privacy', 'Privacy & safety'], ['notify', 'Notifications'], ['voice', 'Voice & video'], ['look', 'Appearance'], ['advanced', 'Advanced']]) {
           nav.append(h('button', { dataset: { tab: k }, onclick: () => { tab = k; draw(); } }, label));
         }
         nav.append(h('button.danger', { onclick: logout }, 'Log out'));
       }
       nav.querySelectorAll('[data-tab]').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
       clear(pane);
-      const inner = { profile, voice, look, account }[tab]();
+      const inner = { profile, voice, look, account, privacy, notify, advanced }[tab]();
       inner.classList.add('view-enter');
       pane.append(inner);
     };
@@ -341,28 +341,51 @@ export function userSettings(start = 'profile') {
         setTimeout(() => root.classList.remove('theme-anim'), 400);
       };
       for (const t of themes) seg.append(h('button' + (document.documentElement.dataset.theme === t ? '.on' : ''), { onclick: () => setTheme(t) }, t === 'dark' ? 'Dark' : 'Light'));
-      const toggle = (on, set) => {
-        const sw = h('button.switch' + (on ? '.on' : ''), { role: 'switch', 'aria-checked': String(on), onclick: async () => {
-          const next = !sw.classList.contains('on');
-          const ok = await set(next);
-          if (ok === false) return;
-          sw.classList.toggle('on', next);
-          sw.setAttribute('aria-checked', String(next));
-        } });
-        return sw;
-      };
       const perm = 'Notification' in window ? Notification.permission : 'denied';
+      wrap.append(h('div.row-set', null, h('span', null, 'Theme'), seg));
+      return wrap;
+    };
+    const notify = () => {
+      const wrap = h('div', null, h('h2', null, 'Notifications'));
+      const perm = 'Notification' in window ? Notification.permission : 'denied';
+      const q = pref('quiet') || { on: false, from: '22:00', to: '07:00' };
+      const from = h('input.input.time', { type: 'time', value: q.from || '22:00' });
+      const to = h('input.input.time', { type: 'time', value: q.to || '07:00' });
+      const saveQ = (patch) => api('PUT', '/prefs', { k: 'quiet', v: { ...(pref('quiet') || { from: '22:00', to: '07:00' }), ...patch } });
+      from.onchange = () => saveQ({ from: from.value });
+      to.onchange = () => saveQ({ to: to.value });
       wrap.append(
-        h('div.row-set', null, h('span', null, 'Theme'), seg),
-        h('div.row-set', null, h('span', null, 'Sounds'), toggle(localStorage.getItem('suspense.sounds') !== 'off', (v) => { v ? localStorage.removeItem('suspense.sounds') : localStorage.setItem('suspense.sounds', 'off'); })),
-        h('div.row-set', null, h('span', null, 'Desktop notifications'), perm === 'denied' && 'Notification' in window && Notification.permission === 'denied'
-          ? h('span', { style: { color: 'var(--text-3)', fontSize: '13px' } }, 'Blocked by browser')
+        h('div.row-set', null, h('span', null, 'Desktop notifications'), perm === 'denied' && 'Notification' in window
+          ? h('span.dim', null, 'Blocked by browser')
           : toggle(perm === 'granted' && localStorage.getItem('suspense.notify') !== 'off', async (v) => {
             if (v && Notification.permission !== 'granted') { const r = await Notification.requestPermission(); if (r !== 'granted') return false; }
             localStorage.setItem('suspense.notify', v ? 'on' : 'off');
-          })));
+          })),
+        h('div.row-set', null, h('span', null, 'Show message text'), toggle(localStorage.getItem('suspense.notifyPreview') !== 'off', (v) => localStorage.setItem('suspense.notifyPreview', v ? 'on' : 'off'))),
+        h('div.row-set', null, h('span', null, 'Sounds'), toggle(localStorage.getItem('suspense.sounds') !== 'off', (v) => { v ? localStorage.removeItem('suspense.sounds') : localStorage.setItem('suspense.sounds', 'off'); })),
+        h('div.row-set', null, h('span', null, 'Quiet hours'), toggle(!!q.on, (v) => saveQ({ on: v }))),
+        h('div.row-set.sub', null, h('span', null, 'From'), h('div.time-range', null, from, h('span.dim', null, 'to'), to)));
       return wrap;
     };
+    const privacy = () => {
+      const wrap = h('div', null, h('h2', null, 'Privacy & safety'));
+      const dmfrom = ['everyone', 'friends'];
+      const seg = h('div.seg', { style: { '--n': 2, '--i': pref('dmfrom') === 'friends' ? 1 : 0 } });
+      for (const [i, k] of dmfrom.entries()) seg.append(h('button' + ((pref('dmfrom') || 'everyone') === k ? '.on' : ''), { onclick: async () => {
+        await api('PUT', '/prefs', { k: 'dmfrom', v: k === 'everyone' ? null : k });
+        seg.style.setProperty('--i', i);
+        seg.querySelectorAll('button').forEach((b, j) => b.classList.toggle('on', j === i));
+      } }, k === 'everyone' ? 'Everyone' : 'Friends'));
+      wrap.append(
+        h('div.row-set', null, h('span', null, 'Who can message you'), seg),
+        h('div.row-set', null, h('span', null, 'Read receipts'), toggle(pref('receipts') !== 'off', (v) => api('PUT', '/prefs', { k: 'receipts', v: v ? null : 'off' }))),
+        h('div.row-set', null, h('span', null, 'Show when I\'m typing'), toggle(localStorage.getItem('suspense.silentTyping') !== '1', (v) => localStorage.setItem('suspense.silentTyping', v ? '0' : '1'))),
+        h('div.row-set', null, h('span', null, 'Blocked people'), h('button.btn.small', { onclick: () => { close(); localStorage.setItem('suspense.friendsTab', 'blocked'); history.pushState(null, '', '/'); dispatchEvent(new PopStateEvent('popstate')); } }, 'View')));
+      return wrap;
+    };
+    const advanced = () => h('div', null, h('h2', null, 'Advanced'),
+      h('div.row-set', null, h('span', null, 'Developer mode'), toggle(localStorage.getItem('suspense.dev') === '1', (v) => localStorage.setItem('suspense.dev', v ? '1' : '0'))),
+      h('div.row-set', null, h('span', null, 'Keyboard shortcuts'), h('button.btn.small', { onclick: shortcuts }, 'Show')));
     const account = () => {
       if (S.me.guest) {
         const nm = h('input.input', { autocomplete: 'username', autocapitalize: 'off', spellcheck: false, maxLength: 24 });
@@ -399,6 +422,60 @@ export function userSettings(start = 'profile') {
     draw();
     return h('div', null, h('div.settings', null, nav, pane), h('div.modal-foot', { style: { borderTop: '1px solid var(--line-soft)' } }, h('button.btn', { onclick: close }, 'Done')));
   }, { wide: true, onClose: stopTest });
+}
+
+function toggle(on, set) {
+  const sw = h('button.switch' + (on ? '.on' : ''), { role: 'switch', 'aria-checked': String(on), onclick: async () => {
+    const next = !sw.classList.contains('on');
+    sw.classList.toggle('on', next);
+    const ok = await set(next);
+    if (ok === false) { sw.classList.toggle('on', !next); return; }
+    sw.setAttribute('aria-checked', String(next));
+  } });
+  return sw;
+}
+
+export function shortcuts() {
+  const mod = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl';
+  const rows = [[`${mod} K`, 'Quick switcher'], [`${mod} F`, 'Search'], ['Alt ↑ / ↓', 'Previous / next channel'], ['Alt Shift ↑ / ↓', 'Previous / next unread'], ['Esc', 'Mark channel read'], ['↑', 'Edit your last message'], [`${mod} Shift M`, 'Mute'], [`${mod} Shift D`, 'Deafen'], ['Shift Enter', 'New line']];
+  modal((close) => h('div', null, h('div.modal-body', null, h('h2', null, 'Keyboard shortcuts'),
+    h('div.keys', null, rows.map(([k, l]) => h('div.key-row', null, h('span', null, l), h('kbd', null, k))))),
+    h('div.modal-foot', null, h('button.btn.primary', { onclick: close }, 'Done'))));
+}
+
+export function quickSwitcher(navigate) {
+  modal((close) => {
+    const input = h('input.input.qs-input', { placeholder: 'Where to?', spellcheck: false });
+    const list = h('div.qs-list');
+    let items = [], sel = 0;
+    const all = () => {
+      const out = [];
+      for (const d of S.dms.values()) if (!isRequest(d)) out.push({ label: dmTitle(d), sub: d.group ? 'Group' : '', ic: d.group ? 'users' : 'at', path: '/dm/' + d.id, last: d.last || '' });
+      for (const s of S.servers.values()) {
+        out.push({ label: s.name, sub: 'Server', ic: 'home', path: '/s/' + s.id, last: '' });
+        for (const c of s.channels) out.push({ label: c.name, sub: s.name, ic: c.kind === 'voice' ? 'voice' : c.kind === 'thread' ? 'thread' : 'hash', path: `/s/${s.id}/${c.id}`, last: c.last || '' });
+      }
+      return out;
+    };
+    const draw = () => {
+      const q = input.value.trim().toLowerCase().replace(/^[#@]/, '');
+      items = all().map(x => {
+        const n = x.label.toLowerCase();
+        const score = !q ? 0 : n.startsWith(q) ? 3 : n.includes(q) ? 2 : [...q].every((ch, i, a) => n.indexOf(ch, i ? n.indexOf(a[i - 1]) + 1 : 0) >= 0) ? 1 : -1;
+        return { ...x, score };
+      }).filter(x => x.score >= 0).sort((a, b) => b.score - a.score || b.last.localeCompare(a.last)).slice(0, 10);
+      sel = Math.min(sel, Math.max(0, items.length - 1));
+      clear(list);
+      items.forEach((it, i) => list.append(h('button.qs-item' + (i === sel ? '.sel' : ''), { onmouseenter: () => { sel = i; draw(); }, onclick: () => { close(); navigate(it.path); } }, icon(it.ic, 'sm'), h('span', null, it.label), h('span.dim', null, it.sub))));
+    };
+    input.addEventListener('input', () => { sel = 0; draw(); });
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); sel = (sel + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % Math.max(1, items.length); draw(); }
+      if (e.key === 'Enter' && items[sel]) { e.preventDefault(); e.stopPropagation(); close(); setTimeout(() => navigate(items[sel].path), 0); }
+    });
+    draw();
+    return h('div.qs', null, input, list);
+  });
 }
 
 async function logout() {

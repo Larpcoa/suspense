@@ -692,7 +692,8 @@ export const features = {
     if (!m || m.kind !== 'msg') missing('Message not found');
     const src = this.channel(m.ch);
     if (!this.canSee(src, me.id)) missing('Message not found');
-    const fwd = { ch: m.ch, sid: src.sid || null, id: m.id, author: m.author, body: m.body, att: m.att ? JSON.parse(m.att) : [], at: timeOf(m.id) };
+    const fwd = { ch: m.ch, sid: src.sid || null, id: m.id, author: m.author, body: m.body, att: m.att ? JSON.parse(m.att) : [], at: timeOf(m.id), flags: (m.flags || 0) & 8 };
+    if (m.poll) { const p = JSON.parse(m.poll); fwd.poll = { q: p.q, a: p.a }; }
     const to = (Array.isArray(b.to) ? b.to : [b.to]).map(String).filter(Boolean).slice(0, 5);
     if (!to.length) bad('Pick where to send it');
     this.throttle(me.id, 'msg', 8, 5000);

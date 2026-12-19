@@ -48,12 +48,13 @@ await A.fill('input[type=password]', 'password123');
 await A.click('button[type=submit]');
 await A.waitForSelector('.app');
 await A.goto(BASE + '/');
-await A.waitForSelector('.home');
+await A.waitForSelector('.friends');
 ok(true, 'A signs up and lands in app');
 await shot(A, '02-home');
 
 // create server
-await A.click('.home-card >> nth=0');
+await A.click('.rail-btn.ghost');
+await A.click('.menu button:has-text("Create a server")');
 await A.fill('.modal input[name=name]', 'Night Shift');
 await A.click('.modal button[type=submit]');
 await A.waitForSelector('.side-head:has-text("Night Shift")');
@@ -170,7 +171,8 @@ ok(true, 'custom emoji renders for B');
 await shot(B, '07-chat');
 
 // file upload via paste-less path (file chooser)
-const [fc] = await Promise.all([A.waitForEvent('filechooser'), A.click('.compose-bar button[title="Upload a file"]')]);
+await A.click('.compose-bar button[title="More"]');
+const [fc] = await Promise.all([A.waitForEvent('filechooser'), A.click('.menu button:has-text("Upload a file")')]);
 await fc.setFiles({ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('hello from suspense') });
 await A.waitForSelector('.tray-item');
 await A.waitForFunction(() => !document.querySelector('.tray-item .bar'));

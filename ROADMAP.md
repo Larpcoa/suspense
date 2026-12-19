@@ -3,32 +3,33 @@
 Every item from the feature list, grouped into batches. `[x]` shipped, `[ ]` to do, `[-]` won't do (reason given).
 
 ## Batch 1: messaging, DMs, notifications
-- [ ] Markdown: headers, lists, subtext, masked links, syntax-highlighted code blocks
-- [ ] Timestamps in each reader's time zone (`<t:unix:style>`)
-- [ ] Link previews / embeds
-- [ ] @everyone / @here, channel links (#channel)
-- [ ] Slash command menu with autocomplete
-- [ ] Silent messages
-- [ ] Scheduled messages
-- [ ] Spoiler images, alt text, image galleries
-- [ ] Voice messages with waveform
-- [ ] Polls with end time and results
-- [ ] Super reactions
-- [ ] Reply ping on/off
-- [ ] Threads
-- [ ] Forward messages
-- [ ] Pins + pinned list
-- [ ] Search with filters (from:, in:, has:, before:, after:, mentions:)
-- [ ] Jump to first unread, mark as unread
-- [ ] Saved messages + remind me
-- [ ] Copy message link / ID, message links jump to the message
-- [ ] Notification levels per server/channel, mute for a set time
-- [ ] Online / idle / DND / invisible, custom status with emoji + expiry
-- [ ] Mentions inbox
-- [ ] Group DMs (up to 10)
-- [ ] Message requests from strangers
-- [ ] Friends: add, pending, online, blocked; blocking
-- [ ] Read receipts (DMs/groups, can be turned off)
+- [x] Markdown: headers, lists, subtext, masked links, syntax-highlighted code blocks
+- [x] Timestamps in each reader's time zone (`<t:unix:style>`)
+- [x] Link previews / embeds
+- [x] @everyone / @here, channel links (#channel)
+- [x] Slash command menu with autocomplete
+- [x] Silent messages
+- [x] Scheduled messages
+- [x] Spoiler images, alt text, image galleries
+- [x] Voice messages with waveform
+- [x] Polls with end time and results
+- [x] Super reactions
+- [x] Reply ping on/off
+- [x] Threads
+- [x] Forward messages
+- [x] Pins + pinned list
+- [x] Search with filters (from:, in:, has:, before:, after:, mentions:)
+- [x] Jump to first unread, mark as unread
+- [x] Saved messages + remind me
+- [x] Copy message link / ID, message links jump to the message
+- [x] Notification levels per server/channel, mute for a set time
+- [x] Online / idle / DND / invisible, custom status with emoji + expiry
+- [x] Mentions inbox
+- [x] Group DMs (up to 10)
+- [x] Message requests from strangers
+- [x] Friends: add, pending, online, blocked; blocking
+- [x] Read receipts (DMs/groups, can be turned off)
+- [x] Privacy settings (who can DM you, read receipts, hide typing), quiet hours, quick switcher, keyboard shortcuts, developer mode
 - [x] Drafts per channel, typing indicators, unread badges, edit/delete, reactions, replies, GIFs, custom emoji, file uploads
 
 ## Batch 2: servers, roles, community

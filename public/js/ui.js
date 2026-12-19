@@ -127,11 +127,17 @@ export function avatar(uid, size = 40, opts = {}) {
     u.avatar ? h('img', { src: fileUrl(u.avatar), alt: '', loading: 'lazy', draggable: false }) : initials(u.display || u.name));
   const el = h('div.av', { style: { width: size + 'px', height: size + 'px' }, dataset: { uid } }, face);
   if (opts.status) {
-    const on = S.online.has(uid);
-    el.append(h('i.dot' + (on ? '.on' : '.off'), { style: opts.ring ? { '--ring': opts.ring } : null }));
+    el.append(h('i.dot.' + presenceClass(uid), { style: opts.ring ? { '--ring': opts.ring } : null }));
     if (opts.ring) el.style.setProperty('--ring', opts.ring);
   }
   return el;
+}
+
+export function presenceClass(uid) {
+  if (S.me && uid === S.me.id) return { idle: 'idle', dnd: 'dnd', invisible: 'off' }[S.me.presence] || 'on';
+  if (!S.online.has(uid)) return 'off';
+  const p = user(uid).presence;
+  return p === 'idle' ? 'idle' : p === 'dnd' ? 'dnd' : 'on';
 }
 
 export function serverIcon(s, size = 44) {
@@ -150,7 +156,7 @@ export function profileCard(anchor, uid, place = 'right-start') {
       avatar(uid, 76, { status: true, ring: 'var(--bg-pop)' }),
       h('h3', null, u.display),
       h('div.handle', null, '@' + u.name),
-      u.status ? h('div.status', null, u.status) : null,
+      (u.status || u.semoji) ? h('div.status', null, u.semoji ? h('span.semoji', { html: /^<a?:/.test(u.semoji) ? `<img class="cemoji" src="/e/${u.semoji.split(':')[2].replace('>', '')}">` : u.semoji.replace(/[<>&]/g, '') }) : null, u.status || '') : null,
       u.bio ? h('div.bio', null, u.bio) : null,
       profileActions ? profileActions(uid) : null));
   popover(anchor, card, { place });
