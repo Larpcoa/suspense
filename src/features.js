@@ -503,7 +503,7 @@ export const features = {
       const hours = [1, 4, 8, 24, 72, 168, 336].includes(+b.poll.hours) ? +b.poll.hours : 24;
       poll = { q, a, end: Date.now() + hours * 3600000, multi: !!b.poll.multi };
     }
-    const sealed = this.sealFor && !opts.system && !opts.internal ? this.sealFor(me, ch, b) : { e2e: null, ment: null, expires: ch.ttl ? Date.now() + ch.ttl * 1000 : null };
+    const sealed = this.sealFor && !opts.system && (!opts.internal || b.e2e) ? this.sealFor(me, ch, b) : { e2e: null, ment: null, expires: ch.ttl ? Date.now() + ch.ttl * 1000 : null };
     if (sealed.e2e) { body = ''; }
     if (!body && !att.length && !poll && !opts.fwd && !sealed.e2e) bad('Message is empty');
     if (b.silent) flags |= F_SILENT;
@@ -512,7 +512,7 @@ export const features = {
     if (b.tts && body.trim()) flags |= 64;
     if (opts.extraFlags) flags |= opts.extraFlags;
     if (b.voice && att.length === 1 && att[0].mime && (att[0].mime.startsWith('audio/') || sealed.e2e)) flags |= F_VOICE;
-    if (/@(everyone|here)\b/.test(body) && this.canMentionEveryone(me.id, ch)) flags |= F_EVERYONE;
+    if ((/@(everyone|here)\b/.test(body) || (sealed.e2e && b.everyone)) && this.canMentionEveryone(me.id, ch)) flags |= F_EVERYONE;
     let reply = null;
     if (b.reply) {
       const r = this.one('SELECT id FROM messages WHERE id=? AND ch=?', String(b.reply), chId);

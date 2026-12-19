@@ -342,7 +342,7 @@ export class Core {
     const name = decodeURIComponent(req.headers.get('x-name') || 'file').replace(/[\/\\]/g, '_').slice(0, 120) || 'file';
     const buf = new Uint8Array(await req.arrayBuffer());
     if (!buf.length) bad('Empty file');
-    if (buf.length > MAX_FILE) bad('Files are capped at 8 MB for now');
+    if (buf.length > MAX_FILE + 64) bad('Files are capped at 8 MB for now');
     const w = parseInt(req.headers.get('x-w')) || null, h = parseInt(req.headers.get('x-h')) || null;
     let meta = null;
     try { const raw = req.headers.get('x-meta'); if (raw && raw.length < 3000) { const m = JSON.parse(decodeURIComponent(raw)); meta = JSON.stringify({ wave: Array.isArray(m.wave) ? m.wave.slice(0, 100).map(v => Math.max(0, Math.min(255, v | 0))) : undefined, dur: +m.dur || undefined }); } } catch {}

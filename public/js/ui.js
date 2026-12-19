@@ -154,10 +154,12 @@ export function setProfileActions(fn) { PF.setCardActions(fn); }
 export function profileCard(anchor, uid, place = 'right-start') { return PF.profileCard(anchor, uid, place); }
 
 // ---------- lightbox ----------
-export function lightbox(src, kind, name) {
-  const media = kind === 'video' ? h('video', { src, controls: true, autoplay: true }) : h('img', { src, alt: name || '' });
-  const shut = () => { lb.classList.add('out'); setTimeout(() => lb.remove(), 170); document.removeEventListener('keydown', key); };
-  const lb = h('div.lightbox', { onclick: (e) => { if (e.target === lb) shut(); } }, media, h('a', { href: src, target: '_blank', rel: 'noopener', onclick: (e) => e.stopPropagation() }, 'Open original'));
+export function lightbox(src, kind, name, opts = {}) {
+  const media = kind === 'video' ? h('video', { src, controls: !opts.once, autoplay: true, controlsList: 'nodownload', disablePictureInPicture: !!opts.once }) : h('img', { src, alt: name || '', draggable: !opts.once });
+  if (opts.once) media.addEventListener('contextmenu', (e) => e.preventDefault());
+  const shut = () => { lb.classList.add('out'); setTimeout(() => lb.remove(), 170); document.removeEventListener('keydown', key); opts.onClose && opts.onClose(); };
+  const lb = h('div.lightbox' + (opts.once ? '.once-view' : ''), { onclick: (e) => { if (e.target === lb || opts.once) shut(); } }, media,
+    opts.once ? h('span.once-note', null, 'View once. Closes when you tap.') : h('a', { href: src, target: '_blank', rel: 'noopener', onclick: (e) => e.stopPropagation() }, 'Open original'));
   const key = (e) => { if (e.key === 'Escape') shut(); };
   document.addEventListener('keydown', key);
   document.body.append(lb);

@@ -18,6 +18,8 @@ import { activityLine, rememberAccount, accountsMenu } from './profile.js';
 import * as LK from './look.js';
 import * as MOD from './mod.js';
 import * as AP from './apps.js';
+import * as SEC from './secure.js';
+import * as X from './e2e.js';
 
 let sock;
 let els = {};
@@ -122,6 +124,10 @@ export function startApp(socket) {
   rememberAccount();
   on('remind', (m) => reminder(m));
   on('raw:notice', (m) => toast(m.text, true));
+  on('raw:e2e.key', (m) => SEC.onSocket(m));
+  on('raw:e2e.link', (m) => SEC.onSocket(m));
+  X.onChange((w) => { if (w && w.keyChanged) { const d = S.route.ch && S.dms.get(S.route.ch); if (d && d.users.includes(w.keyChanged)) toast(`${displayName(w.keyChanged)}'s safety number changed`); } renderHead(); });
+  SEC.setupBanner(els.main);
   on('raw:ring', (m) => showRing(m));
   on('raw:ring.stop', (m) => hideRing(m.ch));
   on('raw:ring.declined', (m) => { if (call.ch === m.ch) toast(`${displayName(m.uid)} declined the call`); });
@@ -695,6 +701,7 @@ function renderCallPanel() {
       h('div.state', null,
         h('b' + (waiting && !alone ? '.wait' : ''), null, call.joining ? 'Connecting…' : waiting && !alone ? 'Connecting…' : c.kind === 'dm' && alone ? 'Ringing…' : c.kind === 'stage' ? 'Stage connected' : 'Voice connected'),
         h('span', { onclick: () => navigate(c.kind === 'dm' ? '/dm/' + c.id : `/s/${c.sid}/${c.id}`) }, where)),
+      peers.length && peers.every(p => p.verified) ? h('span.call-lock', { title: 'End-to-end encrypted. Every connection is signed by the other person\'s keys.' }, icon('lock', 'sm')) : null,
       h('button.icon-btn.danger', { title: 'Disconnect', onclick: () => leave() }, icon('hang'))),
     h('div.row', null,
       h('button.mini-btn' + (call.cam ? '.on' : ''), { onclick: () => toggleCam() }, icon(call.cam ? 'video' : 'videoOff', 'sm'), 'Video'),
@@ -809,7 +816,9 @@ function renderHead() {
   if (!c) return;
   if (c.kind === 'dm') {
     const d = S.dms.get(c.id);
+    X.warmDm(d);
     const calls = [
+      ...SEC.headButtons(c),
       h('button.icon-btn', { title: 'Start voice call', onclick: () => join(c.id) }, icon('phone')),
       h('button.icon-btn', { title: 'Start video call', onclick: async () => { await join(c.id); if (!call.cam) toggleCam(); } }, icon('video')),
     ];
@@ -836,7 +845,7 @@ function renderHead() {
       headTools({ pins: c.id, notify: c.id, notifyKind: 'thread', members: true, sid: c.sid }, (c.owner === S.me.id || can(c.sid, 'manageThreads', c.id)) ? [h('button.icon-btn', { title: 'Thread settings', onclick: () => M.channelSettings(c) }, icon('gear'))] : []));
     return;
   }
-  const extra = [];
+  const extra = [...(isVoiceKind(c.kind) ? [] : SEC.headButtons(c))];
   if (c.kind === 'news') extra.push(h('button.btn.small.follow-btn', { onclick: () => SV.followModal(c) }, icon('megaphone', 'sm'), 'Follow'));
   if (c.slow) extra.push(h('span.slow-chip', { title: `Slowmode: one message every ${c.slow}s` }, icon('clock', 'sm'), c.slow >= 60 ? Math.round(c.slow / 60) + 'm' : c.slow + 's'));
   head.append(h('div.title', null, icon(SV.KIND_ICON[c.kind] || 'hash'), h('span', null, c.name), c.nsfw ? h('span.nsfw-tag', null, '18+') : null),

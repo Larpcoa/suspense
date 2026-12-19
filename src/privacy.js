@@ -7,12 +7,13 @@
 import { json, bad, forbid, missing, newId, token } from './util.js';
 
 const B64 = /^[A-Za-z0-9+/=_-]*$/;
-const TTLS = [0, 300, 3600, 28800, 86400, 604800, 2419200];
+const TTLS = [0, 30, 300, 3600, 28800, 86400, 604800, 2419200];
 const LINK_TTL = 10 * 60000;
 
 export function migratePrivacy(sql, addCol) {
   sql.exec(`
     CREATE TABLE IF NOT EXISTS e2e_keys (uid TEXT PRIMARY KEY, ecdh TEXT NOT NULL, sig TEXT NOT NULL, at INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS e2e_old (uid TEXT NOT NULL, sig TEXT NOT NULL, at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS e2e_backup (uid TEXT PRIMARY KEY, data TEXT NOT NULL, at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS e2e_links (id TEXT PRIMARY KEY, uid TEXT NOT NULL, pub TEXT NOT NULL, name TEXT, payload TEXT, at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS once_views (mid TEXT NOT NULL, fid TEXT NOT NULL, uid TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (mid, fid, uid));
@@ -51,13 +52,42 @@ const cleanPub = (j) => {
 
 export function installPrivacy(P) {
   const prev = {};
-  for (const k of ['chanOut', 'dmPayload', 'msgOut', 'routeServer', 'alarm', 'serveFile', 'api', 'deleteMessage', 'search']) prev[k] = P[k];
+  for (const k of ['chanOut', 'dmPayload', 'msgOut', 'routeServer', 'alarm', 'serveFile', 'api', 'deleteMessage', 'search', 'editMessage', 'forward', 'schedule', 'scheduledList']) prev[k] = P[k];
 
   Object.assign(P, {
     chanOut(c) {
       const o = prev.chanOut.call(this, c);
-      if (o && c) { if (c.e2e) o.e2e = true; if (c.ttl) o.ttl = c.ttl; }
+      if (o && c) {
+        if (this.isE2eChannel(c)) o.e2e = true;
+        if (c.ttl) o.ttl = c.ttl;
+      }
       return o;
+    },
+    isE2eChannel(c) {
+      if (!c || !c.sid) return false;
+      if (c.e2e) return true;
+      if (c.kind === 'thread' && c.parent) { const p = this.one('SELECT e2e FROM channels WHERE id=?', c.parent); return !!(p && p.e2e); }
+      return false;
+    },
+    // every DM member has published keys: plaintext would be a downgrade
+    dmAllKeyed(chId) {
+      const r = this.one('SELECT COUNT(*) AS n, SUM(CASE WHEN k.uid IS NULL THEN 0 ELSE 1 END) AS k FROM dm_members d LEFT JOIN e2e_keys k ON k.uid=d.uid WHERE d.ch=?', chId);
+      return r && r.n > 0 && r.n === r.k;
+    },
+    markOnce(fid) {
+      const f = this.one('SELECT meta FROM files WHERE id=?', fid);
+      const meta = f && f.meta ? JSON.parse(f.meta) : {};
+      meta.once = true;
+      this.sql.exec('UPDATE files SET meta=? WHERE id=?', JSON.stringify(meta), fid);
+    },
+    recipients(me, chId) {
+      const ch = this.channel(chId);
+      if (!ch || !this.canSee(ch, me.id)) missing('Channel not found');
+      const base = ch.kind === 'thread' && ch.parent ? this.channel(ch.parent) : ch;
+      const uids = this.audience(base);
+      const e2e = ch.sid ? this.isE2eChannel(ch) : this.dmAllKeyed(ch.id);
+      if (!e2e) return json({ e2e: false, users: [] });
+      return json({ e2e: true, users: uids, ...JSON.parse(this.getKeys(me, uids.slice(0, 250).join(','), true)) });
     },
     dmPayload(chId) {
       const d = prev.dmPayload.call(this, chId);
@@ -68,7 +98,6 @@ export function installPrivacy(P) {
     msgOut(m) {
       const o = prev.msgOut.call(this, m);
       if (m.e2e) o.e2e = JSON.parse(m.e2e);
-      if (m.ment) o.ment = JSON.parse(m.ment);
       if (m.expires) o.expires = m.expires;
       if (o.reply && !o.reply.gone) { const r = this.one('SELECT e2e FROM messages WHERE id=?', o.reply.id); if (r && r.e2e) o.reply.e2e = true; }
       if (o.att && o.att.some(a => a.once)) {
@@ -82,13 +111,62 @@ export function installPrivacy(P) {
       const out = { e2e: null, ment: null, expires: null };
       if (b.e2e != null) {
         out.e2e = checkEnvelope(b.e2e, me.id);
-        if (Array.isArray(b.ment)) out.ment = JSON.stringify([...new Set(b.ment.map(String).filter(x => /^[0-9a-z]{11}$|^&[0-9a-z]{11}$|^everyone$|^here$/.test(x)))].slice(0, 50));
-      } else if (ch.e2e && !me.bot) bad('This channel is end-to-end encrypted. Refresh the app.');
+        if (Array.isArray(b.ment)) out.ment = [...new Set(b.ment.map(String).filter(x => /^[0-9a-z]{11}$|^&[0-9a-z]{11}$/.test(x)))].slice(0, 50).map(x => `<@${x}>`).join(' ') || null;
+      } else if (!me.bot && !me.demo && (this.isE2eChannel(ch) || (!ch.sid && ch.kind === 'dm' && this.dmAllKeyed(ch.id)))) {
+        if (b.body || (Array.isArray(b.files) && b.files.length) || b.gif) bad('This chat is end-to-end encrypted. Refresh the app.');
+      }
       if (ch.ttl) out.expires = Date.now() + ch.ttl * 1000;
       return out;
     },
     search(me, url) {
       return prev.search.call(this, me, url);
+    },
+    editMessage(me, id, b) {
+      const m = this.one('SELECT * FROM messages WHERE id=?', id);
+      if (!m || !m.e2e) {
+        if (m && m.author === me.id && b.e2e) bad('That message isn\'t encrypted');
+        return prev.editMessage.call(this, me, id, b);
+      }
+      if (m.author !== me.id) missing('Message not found');
+      const e2e = checkEnvelope(b.e2e, me.id);
+      const ment = Array.isArray(b.ment) ? (b.ment.map(String).filter(x => /^[0-9a-z]{11}$|^&[0-9a-z]{11}$/.test(x)).slice(0, 50).map(x => `<@${x}>`).join(' ') || null) : m.ment;
+      this.sql.exec('UPDATE messages SET e2e=?, ment=?, edited=? WHERE id=?', e2e, ment, Date.now(), id);
+      const out = this.msgOut(this.one('SELECT * FROM messages WHERE id=?', id));
+      this.send(this.audience(this.channel(m.ch)), { t: 'msg.edit', msg: out });
+      return json(out);
+    },
+    schedule(me, chId, b) {
+      if (!b || !b.e2e) {
+        const ch = this.channel(chId);
+        if (ch && !me.bot && (this.isE2eChannel(ch) || (!ch.sid && this.dmAllKeyed(ch.id)))) bad('This chat is end-to-end encrypted. Refresh the app.');
+        return prev.schedule.call(this, me, chId, b);
+      }
+      const ch = this.channel(chId);
+      if (!ch || !this.canSee(ch, me.id) || ch.kind === 'voice' || ch.kind === 'stage') missing('Channel not found');
+      const at = +b.at;
+      if (!(at > Date.now() + 20000 && at < Date.now() + 30 * 864e5)) bad('Pick a time between a minute and 30 days from now');
+      if (this.one('SELECT COUNT(*) AS n FROM scheduled WHERE uid=?', me.id).n >= 100) bad('You have 100 scheduled messages already');
+      const e2e = JSON.parse(checkEnvelope(b.e2e, me.id));
+      const ment = Array.isArray(b.ment) ? b.ment.map(String).filter(x => /^&?[0-9a-z]{11}$/.test(x)).slice(0, 50) : [];
+      const id = newId();
+      this.sql.exec('INSERT INTO scheduled (id,uid,ch,body,at,opts) VALUES (?,?,?,?,?,?)', id, me.id, chId, '', at, JSON.stringify({ silent: !!b.silent, reply: b.reply || null, e2e, ment }));
+      this.armAlarm();
+      const row = { id, ch: chId, body: '', at, e2e };
+      this.send([me.id], { t: 'scheduled', item: row });
+      return json(row);
+    },
+    scheduledList(me) {
+      const items = this.all('SELECT id, ch, body, at, opts FROM scheduled WHERE uid=? ORDER BY at', me.id).map(r => {
+        const o = r.opts ? JSON.parse(r.opts) : {};
+        const { opts, ...rest } = r;
+        return o.e2e ? { ...rest, e2e: o.e2e } : rest;
+      });
+      return json({ items });
+    },
+    forward(me, id, b) {
+      const m = this.one('SELECT e2e FROM messages WHERE id=?', id);
+      if (m && m.e2e) bad('Encrypted messages are forwarded from your device');
+      return prev.forward.call(this, me, id, b);
     },
     deleteMessage(me, id) {
       const r = prev.deleteMessage.call(this, me, id);
@@ -188,8 +266,12 @@ export function installPrivacy(P) {
         if (cur.ecdh === ecdh && cur.sig === sig) return json({ ok: true, at: cur.at });
         return json({ error: 'You already have keys on another device', code: 'exists' }, 409);
       }
+      if (cur) {
+        this.sql.exec('INSERT INTO e2e_old (uid,sig,at) VALUES (?,?,?)', me.id, cur.sig, cur.at);
+        this.sql.exec('DELETE FROM e2e_old WHERE uid=? AND at NOT IN (SELECT at FROM e2e_old WHERE uid=? ORDER BY at DESC LIMIT 5)', me.id, me.id);
+        this.sql.exec('DELETE FROM e2e_backup WHERE uid=?', me.id);
+      }
       this.sql.exec('INSERT OR REPLACE INTO e2e_keys (uid,ecdh,sig,at) VALUES (?,?,?,?)', me.id, ecdh, sig, Date.now());
-      if (cur) this.sql.exec('DELETE FROM e2e_backup WHERE uid=?', me.id);
       // people who talk to this account should re-check it
       const peers = new Set([me.id]);
       for (const r of this.all('SELECT d2.uid FROM dm_members d1 JOIN dm_members d2 ON d1.ch=d2.ch WHERE d1.uid=?', me.id)) peers.add(r.uid);
@@ -197,14 +279,14 @@ export function installPrivacy(P) {
       this.send([...peers], { t: 'e2e.key', uid: me.id, reset: !!cur });
       return json({ ok: true, at: Date.now() });
     },
-    getKeys(me, csv) {
+    getKeys(me, csv, raw) {
       const ids = String(csv || '').split(',').filter(x => /^[0-9a-z]{11}$/.test(x)).slice(0, 250);
       const keys = {};
       for (const id of ids) {
         const k = this.one('SELECT * FROM e2e_keys WHERE uid=?', id);
-        if (k) keys[id] = { ecdh: JSON.parse(k.ecdh), sig: JSON.parse(k.sig), at: k.at };
+        if (k) keys[id] = { ecdh: JSON.parse(k.ecdh), sig: JSON.parse(k.sig), at: k.at, old: this.all('SELECT sig FROM e2e_old WHERE uid=? ORDER BY at DESC', id).map(r => JSON.parse(r.sig)) };
       }
-      return json({ keys });
+      return raw ? JSON.stringify({ keys }) : json({ keys });
     },
     // a new device asks an existing one for the account key
     linkStart(me, b, req) {
@@ -358,7 +440,9 @@ export function installPrivacy(P) {
         case 'GET /backup/:': if (p[1] === 'me') return this.getBackup(me); break;
         case 'PUT /channels/:/privacy': return this.setPrivacy(me, p[1], await body());
         case 'GET /messages/:/once/:': return this.openOnce(me, p[1], p[3]);
+        case 'GET /channels/:/recipients': return this.recipients(me, p[1]);
         case 'POST /me/:': if (p[1] === 'email') return this.emailStart(me, await body()); break;
+        case 'GET /me/:': if (p[1] === 'email') return json({ email: me.email || null, ok: !!me.emailok, available: this.providers().email }); break;
         case 'POST /me/:/verify': if (p[1] === 'email') return this.emailVerify(me, await body()); break;
       }
       return prev.routeServer.call(this, route, me, p, req, url);

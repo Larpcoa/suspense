@@ -3,6 +3,7 @@
 // The newcomer always makes the offer; signaling rides the main websocket.
 import { S, emit, on, user, displayName } from './state.js';
 import { toast } from './util.js';
+import { signSdp, verifySdp } from './e2e.js';
 
 export const call = {
   ch: null,
@@ -225,7 +226,8 @@ class Peer {
     try {
       const o = await this.pc.createOffer(opts);
       await this.pc.setLocalDescription(o);
-      this.send({ sdp: this.pc.localDescription.toJSON() });
+      const sdp = this.pc.localDescription.toJSON();
+      this.send({ sdp, vsig: await signSdp(sdp.sdp, this.cid).catch(() => null) });
     } catch (e) { console.warn('offer failed', e); }
   }
   restart() {
@@ -237,13 +239,16 @@ class Peer {
     const pc = this.pc;
     try {
       if (d.sdp) {
+        // the DTLS fingerprints are signed by the other account's key: media can't be relayed through someone in the middle
+        verifySdp(d.sdp.sdp, d.vsig, this.uid, S.cid).then(ok => { if (this.verified !== ok) { this.verified = ok; emit('call'); } }).catch(() => {});
         await pc.setRemoteDescription(d.sdp);
         if (d.sdp.type === 'offer') {
           for (const t of this.slots()) t.direction = 'sendrecv';
           this.attachLocal();
           const ans = await pc.createAnswer();
           await pc.setLocalDescription(ans);
-          this.send({ sdp: pc.localDescription.toJSON() });
+          const sdp = pc.localDescription.toJSON();
+          this.send({ sdp, vsig: await signSdp(sdp.sdp, this.cid).catch(() => null) });
         }
         for (const c of this.queue.splice(0)) await pc.addIceCandidate(c).catch(() => {});
       } else if (d.ice) {

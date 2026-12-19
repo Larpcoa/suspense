@@ -220,6 +220,7 @@ export function installTools(P) {
         }
         case 'Translate': {
           const m = c.data.message || this.msgOut(this.one('SELECT * FROM messages WHERE id=?', c.data.target || ''));
+          if (m && m.e2e) bad('Encrypted messages stay on your device, so they can\'t be translated');
           if (!m || !m.body) bad('Nothing to translate');
           const to = 'English';
           const out = await this.translateText(m.body, to).catch(() => null);
@@ -1138,6 +1139,7 @@ export function installTools(P) {
           this.throttle(me.id, 'tr', 10, 60000);
           const m = b.mid ? this.one('SELECT * FROM messages WHERE id=?', String(b.mid)) : null;
           if (m && !this.canSee(this.channel(m.ch), me.id)) missing('Message not found');
+          if (m && m.e2e) bad('Encrypted messages stay on your device, so they can\'t be translated');
           const text = m ? m.body : clean(b.text, 2000);
           if (!text) bad('Nothing to translate');
           const out = await this.translateText(text, clean(b.to, 30) || 'English').catch(() => null);

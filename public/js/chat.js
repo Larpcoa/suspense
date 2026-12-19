@@ -11,6 +11,7 @@ import { blockUser, groupIcon } from './social.js';
 import { navigate } from './app.js';
 import * as MOD from './mod.js';
 import * as AP from './apps.js';
+import * as SEC from './secure.js';
 
 const GROUP_MS = 7 * 60 * 1000;
 const drafts = new Map();
@@ -120,6 +121,8 @@ export function chatView(chId, opts = {}) {
     remove: { ic: 'out', text: (m) => [who(m.author), ' removed ', who(m.body), ' from the group'] },
     leave: { ic: 'out', text: (m) => [who(m.author), ' left the group'] },
     rename: { ic: 'edit', text: (m) => [who(m.author), ' renamed the group to ', h('b', null, m.body)] },
+    ttl: { ic: 'hourglass', text: (m) => SEC.sysText(m, who) },
+    e2e: { ic: 'lock', text: (m) => SEC.sysText(m, who) },
   };
 
   function automodEl(m) {
@@ -181,7 +184,7 @@ export function chatView(chId, opts = {}) {
       content.append(h('div.msg-meta', null,
         m.as ? h('span.author', null, m.as.name) : h('span.author', { style: nameStyle(server ? sid : null, m.author, { color: true }), onclick: (e) => profileCard(e.currentTarget, m.author) }, displayName(m.author, sid)),
         AP.appTag(m), m.as ? null : roleIcon(m.author), m.as ? null : userTag(m.author),
-        h('time', { title: fullDate(t) }, stampOf(t)), silent,
+        h('time', { title: fullDate(t) }, stampOf(t)), silent, ...SEC.metaBits(m),
         (m.flags & 32) ? h('span.pub-chip', { title: 'Published to followers' }, icon('megaphone', 'sm')) : null));
     }
     if (m.fwd) content.append(fwdEl(m));
@@ -247,6 +250,7 @@ export function chatView(chId, opts = {}) {
   }
 
   function bodyEl(m) {
+    if (m.e2eErr) return SEC.errBody(m);
     if (!m.body) return h('div.body', { style: { display: 'none' } });
     const trimmed = m.body.trim();
     const embedOnly = m.embeds && m.embeds.length === 1 && m.embeds[0].type === 'image' && /^https?:\/\/\S+$/.test(trimmed);
@@ -278,10 +282,11 @@ export function chatView(chId, opts = {}) {
 
   function attsEl(att, m) {
     const box = h('div.atts');
-    const media = att.filter(a => a.type === 'file' && (a.mime.startsWith('image/')) && !(m && (m.flags & F_VOICE)));
+    const media = att.filter(a => a.type === 'file' && !a.once && (a.mime.startsWith('image/')) && !(m && (m.flags & F_VOICE)));
     const gallery = media.length >= 2 ? h('div.gallery.n' + Math.min(media.length, 5)) : null;
     if (gallery) box.append(gallery);
     for (const a of att) {
+      if (a.once) { box.append(SEC.onceEl(a, m || {}, lightbox)); continue; }
       if (a.type === 'gif') {
         const mediaEl = a.mp4
           ? h('video', { src: a.mp4, autoplay: true, loop: true, muted: true, playsInline: true, poster: a.url })
@@ -471,7 +476,7 @@ export function chatView(chId, opts = {}) {
       P('react') ? { label: 'Super reaction', icon: 'sparkle', run: () => openPicker(nodes.get(m.id) || anchor, { emojiOnly: true, place: 'left-start', onEmoji: (v) => react(m, v, true) }) } : null,
       mine && m.kind === 'msg' && !m.poll && !(m.flags & F_VOICE) ? { label: 'Edit message', icon: 'edit', run: () => startEdit(m) } : null,
       canSend() ? { label: 'Reply', icon: 'reply', run: () => comp.setReply(m) } : null,
-      { label: 'Forward', icon: 'forward', run: () => forwardModal(m) },
+      m.e2e ? null : { label: 'Forward', icon: 'forward', run: () => forwardModal(m) },
       threadable && (m.thread || P('createThreads')) ? { label: m.thread ? 'Open thread' : 'Create thread', icon: 'thread', run: () => makeThread(m) } : null,
       ch.kind === 'news' && m.kind === 'msg' && !(m.flags & 32) && (mine || canManage) ? { label: 'Publish', icon: 'megaphone', run: () => api('POST', `/messages/${m.id}/publish`).then(r => toast(r.sent ? `Published to ${r.sent} server${r.sent > 1 ? 's' : ''}` : 'Published')).catch(x => toast(x.message, true)) } : null,
       '-',
@@ -525,7 +530,7 @@ export function chatView(chId, opts = {}) {
       const v = ta.value.trim();
       if (v === decode(m.body).trim()) return done();
       if (!v && !(m.att && m.att.length)) { done(); return del(m); }
-      try { await api('PATCH', `/messages/${m.id}`, { body: encode(v, server && server.id) }); done(); }
+      try { await api('PATCH', `/messages/${m.id}`, { body: encode(v, server && server.id), _ch: m.ch }); done(); }
       catch (x) { toast(x.message, true); }
     };
     ta.addEventListener('keydown', (e) => {
@@ -807,7 +812,7 @@ export function chatView(chId, opts = {}) {
         else thumb.append(icon('file'));
         const bar = h('i');
         const flags = h('div.tray-flags');
-        const drawFlags = () => { clear(flags); if (entry.spoiler) flags.append(h('span', null, 'SPOILER')); if (entry.alt) flags.append(h('span', null, 'ALT')); thumb.classList.toggle('blur', entry.spoiler); };
+        const drawFlags = () => { clear(flags); if (entry.spoiler) flags.append(h('span', null, 'SPOILER')); if (entry.alt) flags.append(h('span', null, 'ALT')); if (entry.once) flags.append(h('span', null, 'ONCE')); thumb.classList.toggle('blur', entry.spoiler); };
         entry.el = h('div.tray-item.enter', null, thumb, flags, h('div.bar', null, bar), h('div.nm', null, f.name),
           h('div.tray-acts', null,
             h('button', { title: 'Options', onclick: () => attachmentModal(entry, drawFlags) }, icon('edit', 'sm')),
@@ -815,7 +820,7 @@ export function chatView(chId, opts = {}) {
         drawFlags();
         tray.append(entry.el);
         files.push(entry);
-        entry.promise = upload(f, (p) => { bar.style.width = (p * 100) + '%'; })
+        entry.promise = upload(f, (p) => { bar.style.width = (p * 100) + '%'; }, undefined, chId)
           .then(r => { entry.id = r.id; bar.parentElement.remove(); })
           .catch(x => { entry.failed = true; toast(x.message, true); entry.el.remove(); files = files.filter(y => y !== entry); if (!files.length) tray.style.display = 'none'; });
       }
@@ -869,7 +874,7 @@ export function chatView(chId, opts = {}) {
       } else if (c && c.detached) toPresent();
       try {
         await Promise.all(pend.map(p => p.promise));
-        const fl = pend.filter(p => p.id).map(p => ({ id: p.id, spoiler: p.spoiler || undefined, alt: p.alt || undefined }));
+        const fl = pend.filter(p => p.id).map(p => ({ id: p.id, spoiler: p.spoiler || undefined, alt: p.alt || undefined, once: p.once || undefined }));
         if (!body && !fl.length && !extra.gif) return;
         await api('POST', `/channels/${chId}/messages`, { body, files: fl, gif: extra.gif, reply: replyTo && replyTo.id, noping: replyTo && !ping, silent: sendOpts.silent, tts: sendOpts.tts, nonce });
         startSlow();

@@ -8,6 +8,7 @@ import * as PF from './profile.js';
 import * as LK from './look.js';
 import * as MOD from './mod.js';
 import * as AP from './apps.js';
+import * as SEC from './secure.js';
 
 const COLORS = ['#c2410c', '#0f766e', '#4d7c0f', '#1d4ed8', '#9333ea', '#be123c', '#a16207', '#0e7490', '#7c2d12', '#15803d', '#6d28d9', '#b45309'];
 
@@ -322,6 +323,7 @@ export function userSettings(start = 'profile') {
           for (const [v, l] of [['off', 'Nobody'], ['strangers', 'People I don\'t know'], ['all', 'Everyone']]) el.append(h('option', { value: v, selected: v === cur }, l));
           return el;
         })()),
+        SEC.settingsSection(),
         h('h3', null, 'Security'), MOD.mfaSection(),
         h('div.row-set', null, h('span', null, 'Blocked people'), h('button.btn.small', { onclick: () => { close(); localStorage.setItem('suspense.friendsTab', 'blocked'); history.pushState(null, '', '/'); dispatchEvent(new PopStateEvent('popstate')); } }, 'View')));
       return wrap;
@@ -354,6 +356,7 @@ export function userSettings(start = 'profile') {
       const err = h('div.err');
       return h('div', null, h('h2', null, 'Account'),
         h('div.field', null, h('span', null, 'Username'), h('div', { style: { fontSize: '15px' } }, '@' + S.me.name)),
+        SEC.emailSection(),
         h('h3', { style: { fontSize: '15px', margin: '22px 0 10px' } }, 'Change password'),
         h('label.field', null, h('span', null, 'Current password'), cur),
         h('label.field', null, h('span', null, 'New password'), nw), err,

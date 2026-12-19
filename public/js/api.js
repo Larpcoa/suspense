@@ -9,7 +9,14 @@ export function setToken(t) {
 
 export class ApiError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
 
+// End-to-end encryption plugs in here (see e2e.js): outgoing message bodies
+// are sealed before they leave and every response is decrypted on arrival.
+let hooks = {};
+export function setHooks(h) { hooks = h; }
+
 export async function api(method, path, body) {
+  if (hooks.outgoing && body && !path.startsWith('/keys') && !path.startsWith('/links') && !path.startsWith('/backup')) body = await hooks.outgoing(method, path, body);
+  if (body && body._ch) { body = { ...body }; delete body._ch; }
   const res = await fetch('/api' + path, {
     method,
     headers: { ...(token ? { authorization: 'Bearer ' + token } : {}), ...(body ? { 'content-type': 'application/json' } : {}) },
@@ -21,6 +28,7 @@ export async function api(method, path, body) {
     if (res.status === 401 && token && !path.startsWith('/login')) { setToken(null); location.reload(); }
     throw new ApiError(res.status, (data && data.error) || `Request failed (${res.status})`);
   }
+  if (hooks.incoming && data && typeof data === 'object') { try { await hooks.incoming(data); } catch (x) { console.warn('decrypt', x); } }
   return data;
 }
 
@@ -46,29 +54,39 @@ async function imageSize(file) {
 }
 
 // XHR so we get upload progress.
-export async function upload(file, onProgress, meta) {
+export async function upload(file, onProgress, meta, chId) {
   const [w, h] = await imageSize(file);
+  // in an encrypted chat the bytes are encrypted here and the key rides inside the message
+  const sealed = chId && hooks.encryptUpload ? await hooks.encryptUpload(file, chId) : null;
   return new Promise((resolve, reject) => {
     const x = new XMLHttpRequest();
     x.open('POST', '/api/upload');
     x.setRequestHeader('authorization', 'Bearer ' + token);
-    x.setRequestHeader('content-type', file.type || 'application/octet-stream');
-    x.setRequestHeader('x-name', encodeURIComponent(file.name || 'file'));
-    if (w) { x.setRequestHeader('x-w', w); x.setRequestHeader('x-h', h); }
-    if (meta) x.setRequestHeader('x-meta', encodeURIComponent(JSON.stringify(meta)));
+    if (sealed) {
+      x.setRequestHeader('content-type', 'application/octet-stream');
+      x.setRequestHeader('x-name', 'encrypted');
+    } else {
+      x.setRequestHeader('content-type', file.type || 'application/octet-stream');
+      x.setRequestHeader('x-name', encodeURIComponent(file.name || 'file'));
+      if (w) { x.setRequestHeader('x-w', w); x.setRequestHeader('x-h', h); }
+      if (meta) x.setRequestHeader('x-meta', encodeURIComponent(JSON.stringify(meta)));
+    }
     x.upload.onprogress = (e) => onProgress && e.lengthComputable && onProgress(e.loaded / e.total);
     x.onload = () => {
       let d = null;
       try { d = JSON.parse(x.responseText); } catch {}
-      if (x.status >= 200 && x.status < 300) resolve(d);
+      if (x.status >= 200 && x.status < 300) {
+        if (sealed && d) { hooks.remember(d.id, { ...sealed.info, w, h, ...(meta || {}) }); d.e2e = true; }
+        resolve(d);
+      }
       else reject(new ApiError(x.status, (d && d.error) || 'Upload failed'));
     };
     x.onerror = () => reject(new ApiError(0, 'Upload failed: network error'));
-    x.send(file);
+    x.send(sealed ? sealed.blob : file);
   });
 }
 
-export const fileUrl = (id, name = '') => `/f/${id}/${encodeURIComponent(name)}`;
+export const fileUrl = (id, name = '') => (hooks.blobUrl && hooks.blobUrl(id)) || `/f/${id}/${encodeURIComponent(name)}`;
 export const emojiUrl = (id) => `/e/${id}`;
 
 // ---------- socket ----------
@@ -99,7 +117,12 @@ export class Socket {
     ws.onmessage = (e) => {
       let m;
       try { m = JSON.parse(e.data); } catch { return; }
-      if (m.t !== 'pong') this.onMessage(m);
+      if (m.t === 'pong') return;
+      // events stay in order even when one has to wait for decryption
+      this.q = (this.q || Promise.resolve()).then(async () => {
+        if (hooks.incoming && m.t !== 'typing' && m.t !== 'rtc' && m.t !== 'presence') { try { await hooks.incoming(m); } catch {} }
+        this.onMessage(m);
+      });
     };
     ws.onclose = () => {
       clearInterval(this.pingT);

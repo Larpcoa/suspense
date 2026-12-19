@@ -151,13 +151,16 @@ export function attachmentModal(entry, onChange) {
   const alt = h('textarea.input', { rows: 3, maxLength: 1000, placeholder: 'Describe this for people using screen readers' });
   alt.value = entry.alt || '';
   const sp = h('input', { type: 'checkbox', checked: !!entry.spoiler });
+  const once = h('input', { type: 'checkbox', checked: !!entry.once });
+  const visual = /^(image|video)\//.test(entry.file.type);
   formModal({
     title: entry.file.name,
     fields: [
       entry.file.type.startsWith('image/') ? h('label.field', null, h('span', null, 'Alt text'), alt) : null,
       h('label.check', null, sp, h('span', null, 'Mark as spoiler')),
+      visual ? h('label.check', null, once, h('span', null, 'View once')) : null,
     ],
-    submit: async (f, close) => { entry.alt = alt.value.trim(); entry.spoiler = sp.checked; onChange(); close(); },
+    submit: async (f, close) => { entry.alt = alt.value.trim(); entry.spoiler = sp.checked; entry.once = visual && once.checked; onChange(); close(); },
   });
 }
 
@@ -232,7 +235,7 @@ export function voiceRecorder(onSend, onCancel) {
 }
 
 export async function sendVoice(chId, file, meta, reply) {
-  const r = await upload(file, null, meta);
+  const r = await upload(file, null, meta, chId);
   await api('POST', `/channels/${chId}/messages`, { files: [r.id], voice: true, reply: reply || undefined });
 }
 
